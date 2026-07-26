@@ -35,12 +35,15 @@ export function attachWsServer(
     service: DecisionService;
     pairing: PairingManager;
     getPreflight?: () => Preflight;
+    // Standing Orders active in this workshop (task 40) — rides the welcome so
+    // the posted notice is present the instant a phone (re)connects.
+    getStandingOrders?: () => unknown[];
     // Connection-drop instrumentation (task 22 B): log WHY a socket ended so the
     // evening's diagnosis has both ends. Injectable so tests can capture it.
     log?: (msg: string) => void;
   },
 ): { close: () => void } {
-  const { bus, service, pairing, getPreflight } = deps;
+  const { bus, service, pairing, getPreflight, getStandingOrders } = deps;
   const log = deps.log ?? ((m: string) => console.log(m));
   const upSec = (st?: ClientState) => (st ? Math.round((Date.now() - st.connectedAt) / 1000) : 0);
   const wss = new WebSocketServer({ noServer: true });
@@ -96,6 +99,7 @@ export function attachWsServer(
             replayed: replay.length,
             ...service.permissionModeSummary(), // { mode, autopilot }
             ...(getPreflight ? { preflight: getPreflight() } : {}), // startup diagnostics (task 13 B)
+            standingOrders: getStandingOrders ? getStandingOrders() : [], // active Form 12-A notices (task 40)
           });
           // Mark replayed events so the app treats them as HISTORY (log only) —
           // never re-presenting a decision or re-firing a banner (task 16 B).

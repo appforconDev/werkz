@@ -5,6 +5,8 @@ import { EventBus } from '../events/bus.ts';
 import { defaultConfig } from '../config.ts';
 import { TrustStore } from './trust.ts';
 import type { WerkzEvent } from '../events/types.ts';
+import { StandingOrderManager } from '../standing/standing-order.ts';
+import { deriveProjectIdentity } from '../adapter/cc/project.ts';
 
 function svc(trustValue = 100) {
   const events: WerkzEvent[] = [];
@@ -140,4 +142,96 @@ test('dedup: retry-after-deny within window reuses prior outcome, no second hold
   assert.equal(r2.deduped, true);
   assert.equal(r2.response.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(after, before, 'no second requisition raised for the retry');
+});
+
+// --- Standing Order (Form 12-A) lane on top of the trust curve (task 40) ---
+
+// Build a service at trust 0 with a StandingOrderManager whose projectId matches
+// what #sessionCtx derives (process.cwd() git identity, since payloads pass no cwd).
+function svcWithOrders(trustValue = 0) {
+  const events: WerkzEvent[] = [];
+  const bus = new EventBus();
+  bus.subscribe((e) => events.push(e));
+  const trust = new TrustStore();
+  trust.set('WX-7A19', trustValue);
+  const service = new DecisionService(defaultConfig, bus, trust);
+  const projectId = deriveProjectIdentity(process.cwd()).projectId;
+  const orders = new StandingOrderManager(projectId, bus);
+  service.setStandingOrders(orders);
+  return { service, events, orders };
+}
+
+test('a routine standing order auto-approves a below-threshold routine call — instantly, no hold', async () => {
+  const { service, events, orders } = svcWithOrders(0); // trust 0: routine would HOLD
+  orders.issue({ category: 'routine', durationMinutes: 120, cap: 3 });
+  const r = await service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'npm test' },
+  });
+  assert.equal(r.response.hookSpecificOutput.permissionDecision, 'allow');
+  assert.match(r.response.hookSpecificOutput.permissionDecisionReason, /standing order 12-A/);
+  assert.equal(service.pendingCount, 0, 'no requisition — the order covered it');
+  const auto = events.find((e) => e.eventType === 'decision.auto');
+  assert.ok(auto, 'a decision.auto trace was emitted');
+  const so = (auto!.payload as { standingOrder?: { category?: string; used?: number } }).standingOrder;
+  assert.equal(so?.category, 'routine', 'the LOG says WHICH order approved it');
+  assert.equal(so?.used, 1);
+  assert.equal((auto!.payload as { via?: string }).via, 'standing-order');
+});
+
+test('a standing order does NOT farm trust — auto-approval leaves trust unchanged', async () => {
+  const { service, orders } = svcWithOrders(0);
+  orders.issue({ category: 'routine', durationMinutes: 120, cap: 3 });
+  await service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'npm test' },
+  });
+  // A phone-approved decision would be +1; a standing order must not move trust.
+  // Prove it indirectly: revoke the order, then the next routine call STILL holds —
+  // trust never crossed the routine threshold via the auto-approval.
+  orders.list().forEach((o) => orders.revoke(o.id));
+  const p = service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's2', tool_name: 'Bash', tool_input: { command: 'npm test' },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.pendingCount, 1, 'trust did not rise from the auto-approval — the next call holds');
+  service.release(service.listPending()[0].decisionId, 'deny');
+  await p;
+});
+
+test('HARD LINE: a destructive call HOLDS even with an active small-diff standing order', async () => {
+  const { service, events, orders } = svcWithOrders(0);
+  orders.issue({ category: 'small-diff', durationMinutes: 120, cap: 99 });
+  const p = service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'rm -rf build' },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.pendingCount, 1, 'destructive raises a requisition regardless of any order');
+  assert.ok(events.some((e) => e.eventType === 'decision.requested'));
+  assert.ok(!events.some((e) => e.eventType === 'decision.auto'), 'never auto-approved');
+  assert.equal(orders.list()[0].used, 0, 'the order spent no cap on the destructive call');
+  service.release(service.listPending()[0].decisionId, 'deny');
+  await p;
+});
+
+test('a large-diff write HOLDS even under a small-diff standing order (only its own class is covered)', async () => {
+  const { service, orders } = svcWithOrders(0);
+  orders.issue({ category: 'small-diff', durationMinutes: 120, cap: 99 });
+  const p = service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Write',
+    tool_input: { file_path: 'big.ts', content: Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n') },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(service.pendingCount, 1, 'a 40-line write is large-diff → held, order or not');
+  service.release(service.listPending()[0].decisionId, 'deny');
+  await p;
+});
+
+test('trust already clears the call → the order is not consulted (no cap spent, §C)', async () => {
+  const { service, orders } = svcWithOrders(100); // trust 100: routine auto-allows via trust
+  orders.issue({ category: 'routine', durationMinutes: 120, cap: 3 });
+  const r = await service.handlePreToolUse({
+    hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'npm test' },
+  });
+  assert.equal(r.response.hookSpecificOutput.permissionDecision, 'allow');
+  assert.match(r.response.hookSpecificOutput.permissionDecisionReason, /trust/);
+  assert.equal(orders.list()[0].used, 0, 'a trust-cleared call spends no standing-order cap');
 });

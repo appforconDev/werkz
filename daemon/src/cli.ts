@@ -29,6 +29,7 @@ import { runPreflight, type Preflight } from './preflight/index.ts';
 import { readUserConfig, patchUserConfig } from './state/user-config.ts';
 import { ensureStateDir } from './state/state-dir.ts';
 import { ConsultationManager } from './consult/consultation.ts';
+import { StandingOrderManager, toView } from './standing/standing-order.ts';
 import { resolveClaudePath } from './util/claude-path.ts';
 import { keepAwake } from './util/caffeinate.ts';
 
@@ -155,6 +156,16 @@ const consult = new ConsultationManager(projectDir, preflight.claudePath, {
   log: (m) => console.log(`  · ${m}`),
 });
 
+// Standing Order — Form 12-A (task 40): timed per-category auto-approve, ON TOP
+// of the trust curve. Persists per-workshop in .werkz/ (self-ignoring, task 37 A)
+// and survives restart/reconnect. Wired into the DecisionService so it is
+// consulted on the HOLD path only (never the trust-allow path).
+const standingOrders = new StandingOrderManager(identity.projectId, bus, {
+  statePath: join(stateDir, 'standing-orders.json'),
+  log: (m) => console.log(`  · ${m}`),
+});
+service.setStandingOrders(standingOrders);
+
 function persistPairingToken(): void {
   // 0600 — the pairing token is a credential (task 37 A).
   try { mkdirSync(stateDir, { recursive: true }); writeFileSync(pairingTokenPath, pairing.pairingToken, { mode: 0o600 }); } catch { /* best effort */ }
@@ -179,10 +190,19 @@ const server = createDaemonServer({
   onConsultSend: (id, msg) => consult.send(id, msg),
   onConsultGet: (id) => consult.get(id),
   onConsultEnd: (id) => consult.end(id),
+  onStandingOrderIssue: (req) => {
+    const r = standingOrders.issue(req);
+    return r.ok ? { ok: true, order: toView(r.order) } : { ok: false, error: r.error };
+  },
+  onStandingOrderList: () => standingOrders.listViews(),
+  onStandingOrderRevoke: (id) => standingOrders.revoke(id),
   getPreflight,
   log: (m) => console.log(`  · ${m}`),
 });
-const ws = attachWsServer(server, { bus, service, pairing, getPreflight });
+const ws = attachWsServer(server, {
+  bus, service, pairing, getPreflight,
+  getStandingOrders: () => standingOrders.listViews(),
+});
 
 const install = installHook(projectDir, port);
 const recovered = service.recoverPending(); // superseded any holds orphaned by a prior crash
@@ -195,6 +215,12 @@ const sweeper = setInterval(() => {
   if (swept) console.log(`  · sweep: superseded ${swept} stale decision(s)`);
 }, 60_000);
 if (typeof sweeper.unref === 'function') sweeper.unref();
+
+// Standing Order expiry sweep (task 40): a TIME-expired order must tear itself
+// down even with no CC traffic, so the posted notice never outlives its own
+// deadline (§C — no silent extension). Cap-expiry happens inline in tryConsume.
+const orderSweeper = setInterval(() => standingOrders.sweep(), 30_000);
+if (typeof orderSweeper.unref === 'function') orderSweeper.unref();
 
 // Build stamp (task 17 B): every device report starts from a known build. The
 // daemon's own git sha when run from a checkout; absent in an npm install.

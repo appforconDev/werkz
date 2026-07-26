@@ -44,13 +44,19 @@ export interface ServerDeps {
   onConsultSend?: (sessionId: string, message: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
   onConsultGet?: (sessionId: string) => { id: string; messages: unknown[] } | null;
   onConsultEnd?: (sessionId: string) => void;
+  // Standing Order — Form 12-A (task 40): issue / list / revoke timed auto-approve.
+  onStandingOrderIssue?: (req: { category: string; durationMinutes: number; cap: number }) =>
+    { ok: boolean; order?: unknown; error?: string };
+  onStandingOrderList?: () => unknown[];
+  onStandingOrderRevoke?: (id: string) => boolean;
   getPreflight?: () => Preflight; // startup diagnostics, exposed to the phone (task 13 B)
   log?: (msg: string) => void;
 }
 
 export function createDaemonServer({
   service, pairing, devMode, onReissuePairing, onWorkOrder, onApproveFiling,
-  onConsultStart, onConsultSend, onConsultGet, onConsultEnd, getPreflight, log = () => {},
+  onConsultStart, onConsultSend, onConsultGet, onConsultEnd,
+  onStandingOrderIssue, onStandingOrderList, onStandingOrderRevoke, getPreflight, log = () => {},
 }: ServerDeps): Server {
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -114,7 +120,10 @@ export function createDaemonServer({
     }
 
     // --- Phone-facing (require session token) ---
-    const phonePaths = new Set(['/pending', '/status', '/release', '/unpair', '/work-order', '/filing/approve', '/preflight']);
+    const phonePaths = new Set([
+      '/pending', '/status', '/release', '/unpair', '/work-order', '/filing/approve', '/preflight',
+      '/standing-order/issue', '/standing-order/list', '/standing-order/revoke',
+    ]);
     const isConsult = path === '/consult/start' || path === '/consult/message' || path === '/consult/end' || path.startsWith('/consult/get');
     if (phonePaths.has(path) || isConsult) {
       const token = tokenFrom(req, url);
@@ -188,6 +197,29 @@ export function createDaemonServer({
         const body = safeParse(await readBody(req));
         onConsultEnd?.(typeof body.sessionId === 'string' ? body.sessionId : '');
         return json(res, 200, { ok: true });
+      }
+
+      // Standing Order — Form 12-A (task 40). Issue a timed auto-approve; the
+      // manager refuses destructive/unknown categories and a missing cap LOUDLY
+      // (400-class), so a bad form never becomes a silent blanket approval.
+      if (req.method === 'POST' && path === '/standing-order/issue') {
+        const body = safeParse(await readBody(req));
+        const result = onStandingOrderIssue?.({
+          category: typeof body.category === 'string' ? body.category : '',
+          durationMinutes: typeof body.durationMinutes === 'number' ? body.durationMinutes : 0,
+          cap: typeof body.cap === 'number' ? body.cap : 0,
+        }) ?? { ok: false, error: 'standing orders unavailable' };
+        return json(res, result.ok ? 200 : 422, result);
+      }
+      if (req.method === 'GET' && path === '/standing-order/list') {
+        return json(res, 200, { orders: onStandingOrderList?.() ?? [] });
+      }
+      // Revoke = tear the notice down. Instant, never deferred.
+      if (req.method === 'POST' && path === '/standing-order/revoke') {
+        const body = safeParse(await readBody(req));
+        const id = typeof body.id === 'string' ? body.id : '';
+        const ok = onStandingOrderRevoke?.(id) ?? false;
+        return json(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'no such standing order' });
       }
     }
 

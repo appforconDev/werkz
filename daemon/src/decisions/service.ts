@@ -21,6 +21,7 @@ import {
 import { deriveProjectIdentity } from '../adapter/cc/project.ts';
 import { decisionKey, uuidv7 } from '../util/id.ts';
 import { loadJson, saveJson } from '../state/store.ts';
+import type { StandingOrderManager } from '../standing/standing-order.ts';
 
 export interface HookResponse {
   hookSpecificOutput: {
@@ -85,6 +86,10 @@ export class DecisionService {
   #connections = new Map<string, HoldConnection>();
   #pendingStatePath: string | null;
   #lastPermissionMode: string | null = null;
+  // Standing Order lane (task 40): consulted ONLY on the hold path, never on the
+  // trust-allow path — an order is an override, not a trust shortcut. Optional so
+  // every existing test constructs the service unchanged.
+  #standingOrders: StandingOrderManager | null = null;
 
   constructor(config: DaemonConfig, bus: EventBus, trust = new TrustStore(), pendingStatePath: string | null = null) {
     this.#config = config;
@@ -92,6 +97,11 @@ export class DecisionService {
     this.#trust = trust;
     this.#dedup = new DedupStore(config.decisionDedupWindowSeconds);
     this.#pendingStatePath = pendingStatePath;
+  }
+
+  /** Wire the Standing Order manager after construction (cli.ts builds it late). */
+  setStandingOrders(mgr: StandingOrderManager): void {
+    this.#standingOrders = mgr;
   }
 
   #persistPending(): void {
@@ -267,6 +277,60 @@ export class DecisionService {
         }),
       );
       return { response: reply(r.action, r.reason), routingLatencyMs, route: r };
+    }
+
+    // Standing Order lane (task 40). We are here ONLY because trust would HOLD
+    // this call. An active Form 12-A order for its category may auto-approve it —
+    // a manual override the operator issued, sitting ON TOP of the trust curve.
+    // tryConsume can NEVER cover destructive/large-diff (route already held those
+    // and the manager double-locks), so the hard line is untouched. Trust is NOT
+    // incremented (GDD §4.1 — no farming trust from auto-approvals).
+    if (this.#standingOrders) {
+      const order = this.#standingOrders.tryConsume(cls.decisionClass, ctx.projectId, now);
+      if (order) {
+        // Same worker/floor effect as a trust auto-approve (task.started), so the
+        // room stays live and un-jobbed activity routes as usual.
+        this.#bus.emit(
+          preToolUseEvent(ctx, toolName, cls.decisionClass, false, {
+            diffLines: cls.diffLines,
+            destructiveCategory: cls.destructiveCategory,
+            command,
+          }),
+        );
+        // Explicit, durable trace: approved UNDER a named standing order, not a
+        // bare "auto" — the operator must be able to see in the LOG exactly what
+        // happened in their name and under which order (§C, spurbarhet).
+        this.#bus.emit(
+          buildEvent({
+            sessionId: ctx.sessionId,
+            projectId: ctx.projectId,
+            workerId: ctx.workerId,
+            eventType: 'decision.auto',
+            severity: 'info',
+            payload: {
+              decisionClass: cls.decisionClass,
+              toolCategory: toolName,
+              room: roomForTool(toolName, command),
+              via: 'standing-order',
+              standingOrder: {
+                id: order.id,
+                formNo: order.formNo,
+                category: order.category,
+                used: order.used,
+                cap: order.cap,
+              },
+            },
+          }),
+        );
+        return {
+          response: reply(
+            'allow',
+            `werkz: AUTO-APPROVED under standing order 12-A (${order.category}; ${order.used}/${order.cap} used) — logged`,
+          ),
+          routingLatencyMs,
+          route: r,
+        };
+      }
     }
 
     // Decision path. Dedup first (§3.6): a retry within the window reuses the

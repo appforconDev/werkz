@@ -83,6 +83,26 @@ test('hello returns a versioned welcome with pending snapshot', async () => {
   await h.close();
 });
 
+test('welcome carries the active standing orders so the notice is present on (re)connect', async () => {
+  const bus = new EventBus();
+  const trust = new TrustStore();
+  trust.set('WX-7A19', 100);
+  const service = new DecisionService(defaultConfig, bus, trust);
+  const pairing = new PairingManager('pair-tok');
+  const server = createServer();
+  const active = [{ id: 'so1', formNo: '12-A', category: 'routine', cap: 5, used: 1 }];
+  const ws = attachWsServer(server, { bus, service, pairing, getStandingOrders: () => active });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  const token = pairing.pair('pair-tok')!;
+  const c = await connect(port, token);
+  c.ws.send(JSON.stringify({ type: 'hello', protocolVersion: 1 }));
+  const welcome = await c.next((m) => m.type === 'welcome');
+  assert.deepEqual(welcome.standingOrders, active, 'the posted notice rides the welcome snapshot');
+  c.ws.close();
+  await new Promise<void>((r) => { ws.close(); server.close(() => r()); });
+});
+
 test('server broadcasts bus events to connected clients', async () => {
   const h = await harness(100);
   const c = await connect(h.port, h.sessionToken);
