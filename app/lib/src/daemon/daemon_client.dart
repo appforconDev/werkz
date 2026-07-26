@@ -8,6 +8,7 @@ import '../models/pairing_payload.dart';
 import '../models/werkz_event.dart';
 import '../models/pending_decision.dart';
 import '../models/preflight.dart';
+import '../models/standing_order.dart';
 
 // Live daemon connection (event-model.md §WS protocol). Handles pairing over
 // HTTP, then the WS channel: hello with replay-from-eventId, heartbeat with
@@ -107,6 +108,9 @@ class DaemonClient {
   // app must log it but NEVER treat it as a live prompt/banner (task 16 B).
   void Function(WerkzEvent event, bool replay)? onEvent;
   void Function(List<PendingDecision> pending, bool autopilot, String? mode, Preflight? preflight)? onWelcome;
+  // Active Standing Orders from the welcome snapshot (task 40) — the posted
+  // notice is present the instant the socket (re)connects, surviving restart.
+  void Function(List<StandingOrder> orders)? onStandingOrders;
   void Function(ConnState state)? onState;
   // True once the daemon has been unreachable across several reconnect attempts
   // (machine asleep / off-network / daemon stopped). Cleared on a live message.
@@ -185,6 +189,45 @@ class DaemonClient {
       return (false, j['error'] as String? ?? 'filing failed');
     } catch (_) {
       return (false, 'workshop offline — the filing was not pushed');
+    }
+  }
+
+  // Standing Order — Form 12-A (task 40). Test seams stub the network in tests.
+  static Future<(StandingOrder?, String?)> Function(String, int, int)? issueStandingOrderOverride;
+  static Future<bool> Function(String)? revokeStandingOrderOverride;
+
+  /// Issue Form 12-A → (order, error?). The daemon refuses destructive/unknown
+  /// categories and a missing cap loudly; the error is surfaced on the form.
+  Future<(StandingOrder?, String?)> issueStandingOrder(String category, int durationMinutes, int cap) async {
+    if (issueStandingOrderOverride != null) return issueStandingOrderOverride!(category, durationMinutes, cap);
+    try {
+      final res = await http.post(
+        Uri.parse('${payload.httpBase}/standing-order/issue'),
+        headers: _authHeaders,
+        body: jsonEncode({'category': category, 'durationMinutes': durationMinutes, 'cap': cap}),
+      );
+      final j = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode == 200 && j['order'] != null) {
+        return (StandingOrder.fromJson((j['order'] as Map).cast<String, dynamic>()), null);
+      }
+      return (null, j['error'] as String? ?? 'standing order rejected');
+    } catch (_) {
+      return (null, 'workshop offline — the standing order was not issued');
+    }
+  }
+
+  /// Revoke (tear down) a standing order → true on success. Instant.
+  Future<bool> revokeStandingOrder(String id) async {
+    if (revokeStandingOrderOverride != null) return revokeStandingOrderOverride!(id);
+    try {
+      final res = await http.post(
+        Uri.parse('${payload.httpBase}/standing-order/revoke'),
+        headers: _authHeaders,
+        body: jsonEncode({'id': id}),
+      );
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -330,6 +373,10 @@ class DaemonClient {
             ? Preflight.fromJson((msg['preflight'] as Map).cast<String, dynamic>())
             : null;
         onWelcome?.call(pending, msg['autopilot'] == true, msg['mode'] as String?, pf);
+        final orders = ((msg['standingOrders'] as List?) ?? [])
+            .map((e) => StandingOrder.fromJson((e as Map).cast<String, dynamic>()))
+            .toList();
+        onStandingOrders?.call(orders);
         break;
       case 'event':
         final ev = WerkzEvent.fromJson((msg['event'] as Map).cast<String, dynamic>());

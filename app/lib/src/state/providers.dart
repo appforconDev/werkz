@@ -8,6 +8,7 @@ import '../models/pairing_payload.dart';
 import '../models/werkz_event.dart';
 import '../models/pending_decision.dart';
 import '../models/preflight.dart';
+import '../models/standing_order.dart';
 
 // --- Secure storage of the pairing (session token + host/port) ---
 const _kSession = 'werkz.sessionToken';
@@ -144,6 +145,10 @@ class WorkshopState {
   final UnreadReport? unreadReport;
   // Form 22-C pending completion filing (task 38) — null when none / decided.
   final CompletionFiling? pendingFiling;
+  // Active Standing Orders (Form 12-A, task 40) — the posted notices on the wall.
+  // Authoritatively set from the welcome snapshot; mutated by LIVE issued/expired/
+  // revoked events (replay never touches them — the snapshot is the truth, 16 B).
+  final List<StandingOrder> standingOrders;
 
   const WorkshopState({
     this.conn = ConnState.disconnected,
@@ -158,6 +163,7 @@ class WorkshopState {
     this.connStats = const ConnStats(),
     this.unreadReport,
     this.pendingFiling,
+    this.standingOrders = const [],
   });
 
   WorkshopState copyWith({
@@ -175,6 +181,7 @@ class WorkshopState {
     bool clearUnreadReport = false,
     CompletionFiling? pendingFiling,
     bool clearPendingFiling = false,
+    List<StandingOrder>? standingOrders,
   }) =>
       WorkshopState(
         conn: conn ?? this.conn,
@@ -189,6 +196,7 @@ class WorkshopState {
         connStats: connStats ?? this.connStats,
         unreadReport: clearUnreadReport ? null : (unreadReport ?? this.unreadReport),
         pendingFiling: clearPendingFiling ? null : (pendingFiling ?? this.pendingFiling),
+        standingOrders: standingOrders ?? this.standingOrders,
       );
 
   PendingDecision? get topDecision => pending.isEmpty ? null : pending.first;
@@ -267,6 +275,9 @@ class WorkshopController extends Notifier<WorkshopState> {
       if (_disposed) return;
       state = state.copyWith(pending: pending, autopilot: autopilot, permissionMode: mode, preflight: preflight);
     };
+    client.onStandingOrders = (orders) {
+      if (!_disposed) state = state.copyWith(standingOrders: orders);
+    };
     client.onEvent = (e, replay) {
       if (!_disposed) _handleEvent(e, replay);
     };
@@ -321,10 +332,31 @@ class WorkshopController extends Notifier<WorkshopState> {
     var autopilot = state.autopilot;
     var mode = state.permissionMode;
     var workOrder = state.workOrder;
+    var standingOrders = state.standingOrders;
     UnreadReport? unread;
     CompletionFiling? filing;
 
     switch (e.eventType) {
+      // Standing Order (Form 12-A, task 40) — LIVE only (the replay guard above
+      // already returned for history; the welcome snapshot is authoritative). The
+      // posted notice appears on issue and tears itself down on revoke/expiry.
+      case 'standing-order.issued':
+        final so = e.payload['standingOrder'];
+        if (so is Map) {
+          final order = StandingOrder.fromJson(so.cast<String, dynamic>());
+          if (!standingOrders.any((o) => o.id == order.id)) {
+            standingOrders = [...standingOrders, order];
+          }
+        }
+        break;
+      case 'standing-order.revoked':
+      case 'standing-order.expired':
+        final so = e.payload['standingOrder'];
+        if (so is Map) {
+          final id = (so.cast<String, dynamic>())['id'];
+          standingOrders = standingOrders.where((o) => o.id != id).toList();
+        }
+        break;
       case 'worker.dispatched':
         if (e.payload['source'] == 'work-order') {
           workOrder = const WorkOrderStatus(phase: WorkOrderPhase.inProgress);
@@ -386,7 +418,7 @@ class WorkshopController extends Notifier<WorkshopState> {
     }
     state = state.copyWith(
         feed: feed, pending: pending, autopilot: autopilot, permissionMode: mode, workOrder: workOrder,
-        unreadReport: unread, pendingFiling: filing);
+        unreadReport: unread, pendingFiling: filing, standingOrders: standingOrders);
   }
 
   /// The unread report was opened (card or toast) — clear the badge (task 26 E).
@@ -424,6 +456,32 @@ class WorkshopController extends Notifier<WorkshopState> {
       clearPendingFiling: true,
       feed: [...state.feed, _localLog('completion.held', 'FORM 22-C HELD — ${f.fileCount} uncommitted file(s) left on the machine')],
     );
+  }
+
+  /// Issue a Standing Order (Form 12-A, task 40). Returns (ok, error?). On success
+  /// the daemon emits standing-order.issued, which adds the posted notice — but we
+  /// also add it optimistically so the wall shows it instantly.
+  Future<(bool, String?)> issueStandingOrder(String category, int durationMinutes, int cap) async {
+    final c = _client;
+    if (c == null) return (false, 'not connected');
+    final (order, err) = await c.issueStandingOrder(category, durationMinutes, cap);
+    if (_disposed) return (order != null, err);
+    if (order != null) {
+      if (!state.standingOrders.any((o) => o.id == order.id)) {
+        state = state.copyWith(standingOrders: [...state.standingOrders, order]);
+      }
+      return (true, null);
+    }
+    return (false, err);
+  }
+
+  /// Revoke (tear down) a Standing Order — instant. Optimistically removes the
+  /// notice; the daemon's standing-order.revoked event confirms it (idempotent).
+  Future<void> revokeStandingOrder(String id) async {
+    final c = _client;
+    // Tear the notice down NOW — revocation is the operator's call, never delayed.
+    state = state.copyWith(standingOrders: state.standingOrders.where((o) => o.id != id).toList());
+    if (c != null) unawaited(c.revokeStandingOrder(id));
   }
 
   // A synthetic local LOG line (not from the daemon) — for filing outcomes.

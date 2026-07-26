@@ -23,6 +23,32 @@ String narrate(WerkzEvent e) {
       return 'Requisition filed — $cls${cat != null ? ' ($cat)' : ''}. Awaiting stamp.';
     case 'decision.approved':
       return 'Requisition APPROVED. Filed.';
+    // Task 40: auto-approved UNDER a standing order — the LOG must name WHICH
+    // order acted in the operator's stead (spurbarhet), never a bare "auto".
+    case 'decision.auto':
+      final so = p['standingOrder'];
+      final cls = p['decisionClass'];
+      if (so is Map) {
+        final cat = so['category'];
+        final used = so['used'];
+        final cap = so['cap'];
+        return 'Auto-approved ($cls) UNDER standing order 12-A [$cat, $used/$cap]. Filed.';
+      }
+      return 'Auto-approved ($cls) under a standing order. Filed.';
+    case 'standing-order.issued':
+      final so = p['standingOrder'];
+      final cat = so is Map ? so['category'] : null;
+      final cap = so is Map ? so['cap'] : null;
+      return 'Standing order 12-A POSTED — auto-approve $cat, cap $cap.';
+    case 'standing-order.revoked':
+      final so = p['standingOrder'];
+      final cat = so is Map ? so['category'] : null;
+      return 'Standing order 12-A TORN DOWN ($cat) — auto-approve ended.';
+    case 'standing-order.expired':
+      final so = p['standingOrder'];
+      final cat = so is Map ? so['category'] : null;
+      final reason = p['reason'] == 'cap' ? 'cap reached' : 'time elapsed';
+      return 'Standing order 12-A EXPIRED ($cat, $reason) — back to normal routing.';
     case 'decision.denied':
       return 'Requisition DENIED. Returned to sender.';
     case 'decision.superseded':

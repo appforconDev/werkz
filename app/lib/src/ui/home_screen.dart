@@ -16,8 +16,10 @@ import 'advisor_consult_screen.dart';
 import 'pairing_screen.dart';
 import 'settings_screen.dart';
 import 'work_order_sheet.dart';
+import 'standing_order_sheet.dart';
 import 'widgets/layout_tuning_panel.dart';
 import 'widgets/completion_filing_card.dart';
+import 'widgets/standing_orders_board.dart';
 import 'widgets/requisition_overlay.dart';
 import 'widgets/stacked_workshop.dart';
 import 'widgets/work_report_sheet.dart';
@@ -130,7 +132,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     // Contested layout constants are LIVE-tunable in debug builds (task 17 C);
     // the defaults are the shipped values.
-    final tuning = ref.watch(layoutTuningProvider);
     final tuningVisible = kWerkzDebugTools && ref.watch(layoutTuningPanelVisibleProvider);
 
     // Start the auto-dismiss countdown when a work order reaches COMPLETED.
@@ -165,6 +166,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               if (ws.unreachable) const _UnreachableBanner(),
               if (showPreflight) _PreflightBanner(preflight: pf),
               if (ws.autopilot) const _AutopilotBanner(),
+              // Standing Orders (Form 12-A, task 40): posted on the wall above the
+              // workshop — always visible while in force, never in a menu. Header
+              // issues a new one; a slip swipe/✕ tears it down instantly.
+              StandingOrdersBoard(
+                orders: ws.standingOrders,
+                now: DateTime.now(),
+                onIssue: () => showStandingOrderSheet(context),
+                onRevoke: (id) => ref.read(workshopProvider.notifier).revokeStandingOrder(id),
+              ),
+              // Work-order status sits in flow just below the standing-orders board
+              // (task 40: moved off its top overlay so the board's ISSUE affordance
+              // is never covered by a running job). FILED → IN PROGRESS →
+              // COMPLETED/FAILED; COMPLETED self-dismisses, others tap to clear.
+              if (ws.workOrder.phase != WorkOrderPhase.idle)
+                _WorkOrderStrip(
+                  status: ws.workOrder,
+                  onDismiss: () {
+                    _woDismiss?.cancel();
+                    ref.read(workshopProvider.notifier).dismissWorkOrder();
+                  },
+                  onOpenReport: ws.workOrder.report == null
+                      ? null
+                      : () {
+                          _woDismiss?.cancel();
+                          final wo = ws.workOrder;
+                          ref.read(workshopProvider.notifier)
+                            ..dismissWorkOrder()
+                            ..markReportRead();
+                          showWorkReport(context,
+                              report: wo.report!,
+                              summary: ws.narration[wo.completedEventId],
+                              turns: wo.turns);
+                        },
+                ),
               Expanded(
                 child: StackedWorkshop(
                   // Presence-gated (task 31 B): '' lights NOTHING rather than an
@@ -189,38 +224,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           // Debug layout tuning — a compact draggable overlay that self-positions
           // (docks top/bottom, collapses) so the rooms scroll underneath (task 17b).
           if (tuningVisible) const LayoutTuningPanel(),
-          // Work-order status floats just BELOW the status bar as an overlay
-          // (task 20b: moved off the Archive floor band). Still an overlay so it
-          // never reflows the room stack (task 16 B2); it clears the WERKZ header
-          // + status chip by sitting under the whole status-bar row.
-          if (ws.workOrder.phase != WorkOrderPhase.idle)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: MediaQuery.of(context).viewPadding.top + tuning.appBarTopGap + 26,
-              child: _WorkOrderStrip(
-                status: ws.workOrder,
-                onDismiss: () {
-                  _woDismiss?.cancel();
-                  ref.read(workshopProvider.notifier).dismissWorkOrder();
-                },
-                // Task 23B: a completed order with a report opens it on tap (the
-                // banner then dismisses — the report stays reachable in the LOG).
-                onOpenReport: ws.workOrder.report == null
-                    ? null
-                    : () {
-                        _woDismiss?.cancel();
-                        final wo = ws.workOrder;
-                        ref.read(workshopProvider.notifier)
-                          ..dismissWorkOrder()
-                          ..markReportRead(); // toast-open counts as read (26 E)
-                        showWorkReport(context,
-                            report: wo.report!,
-                            summary: ws.narration[wo.completedEventId],
-                            turns: wo.turns);
-                      },
-              ),
-            ),
           // Task 26 E: the latest unread report as a filed document awaiting
           // pickup — outlives the toast's 2.5s window; one tap opens Form 9-R,
           // cleared on read. LOG remains the durable archive.
