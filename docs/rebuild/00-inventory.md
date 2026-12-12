@@ -1,6 +1,37 @@
 # Werkz rebuild inventory
 
-**Purpose:** read-only baseline for a visual-layer rebuild. Inspected 2026-12-12 at repository `main` (working tree was clean before these reports). The current app is Flutter, not SwiftUI. This report separates implemented code from roadmap and stale comments.
+## Verifiering av källa
+
+Inspektionen gjordes i **`/Users/rickardwinbergh/WORK/own/werkz`**, repo root med `origin` = `https://github.com/appforconDev/werkz.git`. Den enda lokala/remote-branchen är `main`; `origin/main` pekar på `bedf74c`, lokal `main` och HEAD på `2ce2240e1ab70ec97ef83352b102aeafbbd44664` (`docs(rebuild): add phase zero inventory and options`). Checkouten ligger tre commits före `origin/main`; de två andra lokala commitsen är Standing Order-app/daemon i detta monorepo. Ingen separat Werkz-checkout eller remote hittades för `backend` eller `daemon`; båda katalogerna finns i samma repo. Därför bedömer jag att rapporten lästes från Werkz-monorepot som dess historik och filstruktur identifierar.
+
+### Supabase-sökning
+
+Sökning i arbetskopians filer (exklusive denna rapportmapp) och i alla refs som `git log --all` når gav dessa exakta träffar:
+
+| Fil | Träfftext / innebörd |
+|---|---|
+| `CLAUDE.md:20` | `backend/` — Cloudflare Workers + Supabase; Dashboard-SQL-kopior i `backend/sql/`; RLS från första tabellen. |
+| `README.md:16` | backend target beskrivs som Cloudflare Workers + Supabase. |
+| `backend/README.md:1,7` | backend-rubrik och migrationspolicy nämner Supabase. |
+| `backend/sql/README.md:3` | instruktion om att spara kopior av Dashboard-applied migrations. |
+| `docs/AKTUELLT.md:10` | planerad stack nämner CF Workers + Supabase. |
+| `docs/AKTUELLT.md:105` | äldre landing FAQ-text säger att Supabase-koppling inte krävs. |
+| `docs/MASTERPLAN.md:19,59` | framtida relay/auth-backend planeras med Supabase. |
+| `docs/gamedesign.md:141` | Supabase nämns i en infra/LTV-anteckning. |
+| `docs/event-model.md:171` | `supabase db reset` listas som ett destruktivt kommando att klassificera. |
+| `daemon/src/classifier/destructive.test.ts:33` | testfall för `supabase db reset`. |
+| `daemon/src/classifier/destructive-list.json:105` | regex för att känna igen samma destruktiva CLI-kommando. |
+| `landing/src/pages/index.astro:22` | FAQ-fråga om GitHub/Supabase/cloud-account-koppling. |
+
+`backend/sql/` finns men innehåller bara `README.md`; `git log --all -- backend/sql` visar endast att den README:n skapades i `fa57941`. Ingen SQL-migration, Supabase-klient, konfiguration, auth/realtime-kod eller Supabase-serverintegration finns i någon branch/commit som `git log --all` når. Historiska Supabase-träffar finns i `fa57941` (monorepo-scaffold) och `677051e` (event-model/destructive classification); historiken bekräftar dokumentation/klassificering, inte backend-implementation. Sökningen bekräftar alltså att husreglerna och produktplanen nämner Supabase, men den faktiska implementeringen är inte i denna checkout.
+
+### Build-stämpel och telefonmatchning
+
+`app/lib/src/build_info.dart` läser `WERKZ_GIT_SHA` och `WERKZ_BUILD_NO`; `app/lib/src/ui/settings_screen.dart` visar `App build` → `werkzBuildStamp` (`B<build-no> · <git-sha>`). `app/tool/device-run.sh` och `device-install.sh` sätter SHA till `git rev-parse --short HEAD`, lägger till `+dirty` när appträdet är dirty, och sätter build-numret till `git rev-list --count HEAD`.
+
+Vid källkontrollen var appkällan ren och HEAD `2ce2240`, commiträknare `103`. En build från just den revisionen ska alltså visa **`B103 · 2ce2240`**. Jag har ingen läsning från den fysiska telefonens Settings-vy, så jag kan inte hävda att installerad app matchar denna checkout. Verifieringskriteriet är att telefonens Settings-stämpel motsvarar SHA/buildnummer som injicerades när just den appen installerades; en äldre stämpel betyder att den installerade appen byggdes från en annan revision.
+
+**Purpose:** read-only baseline for a visual-layer rebuild. Inspected 2026-12-12. The current app is Flutter, not SwiftUI. This report separates implemented code from roadmap and stale comments.
 
 ## 1. Architecture
 
@@ -8,18 +39,18 @@
 
 | Area | Target / language | Framework and responsibility | Main dependencies |
 |---|---|---|---|
-| `app/` | iOS and Android mobile app; Dart | Flutter Material UI, Riverpod state, Flame world/sprite components. Portrait-first; current iOS runner is a Flutter host. | Flutter; `flame`; `flutter_riverpod`; `mobile_scanner`; `flutter_secure_storage`; `web_socket_channel`; `http`; `audioplayers`; tests use `flutter_test`, `fake_async`, `flutter_lints`. See `app/pubspec.yaml`. |
+| `app/` | iOS mobile app; Dart | Flutter Material UI, Riverpod state, Flame world/sprite components. Portrait-first; current iOS runner is a Flutter host. | Flutter; `flame`; `flutter_riverpod`; `mobile_scanner`; `flutter_secure_storage`; `web_socket_channel`; `http`; `audioplayers`; tests use `flutter_test`, `fake_async`, `flutter_lints`. See `app/pubspec.yaml`. |
 | `daemon/` | Node.js 22.18+ / TypeScript ESM | Local daemon and Claude Code adapter; pairing, decision routing, event bus/replay, jobs, consultation, standing orders, narration, LAN HTTP/WS and mDNS. Runs locally and is not dependent on the cloud backend. | `ws`, `qrcode-terminal`; optional `bonjour-service`; TypeScript and Node types for development. See `daemon/package.json`. |
 | `backend/` | Planned Cloudflare Workers and Supabase; no deployed implementation in this checkout | README describes future relay, auth, push, share cards, Stripe webhooks. Workers folder contains a README only; `backend/sql/` contains only its README. | No Supabase SDK, schema migration, worker implementation, or app/daemon call to Supabase found. Backend is roadmap, not a current app dependency. |
 | `landing/` | JavaScript/TypeScript modules | Astro static-first landing site; Tailwind CSS 4. | `astro`, `tailwindcss`, `@tailwindcss/vite`. |
 | `assets-pipeline/` | JavaScript ESM and Python | Fal/gpt-image-2 generation and candidate curation; spritesheet/master cutting, part generation, rig manifest, previews and diagnostics. | Runtime services/scripts described by pipeline; `FAL_KEY` is local `.env` only. |
 | `npm-placeholder/` | JavaScript ESM | Published-name placeholder; explicitly distinct from the real daemon. | No runtime dependency shown. |
 
-App source is about 7,841 Dart lines under `app/lib` at inspection; that count is a rough scale indicator, not a reuse metric. There are also test/golden files and generated Flutter/iOS/Android scaffolding.
+App source is about 7,841 Dart lines under `app/lib` at inspection; that count is a rough scale indicator, not a reuse metric. There are also test/golden files and generated Flutter/iOS scaffolding.
 
 ### Phone ↔ daemon protocol
 
-- Pairing QR carries host, port and a one-time pairing token. `POST {httpBase}/pair` exchanges it for a session token; the app stores session token, host, port and pairing token via `flutter_secure_storage` (iOS Keychain-backed plugin storage; Android secure storage implementation is plugin-owned).
+- Pairing QR carries host, port and a one-time pairing token. `POST {httpBase}/pair` exchanges it for a session token; the app stores session token, host, port and pairing token via `flutter_secure_storage` (iOS Keychain-backed plugin storage).
 - Phone calls are HTTP JSON over the local network. Pairing is `POST /pair`; observed phone endpoints include `GET /pending`, `/status`, `/preflight`, `/standing-order/list`; `GET /release?id=…&decision=…`; and `POST /unpair`, `/work-order`, `/filing/approve`, `/consult/start`, `/consult/message`, `/consult/end`, `/standing-order/issue`, `/standing-order/revoke`. Phone routes use `Authorization: Bearer <sessionToken>` except the `/ws` token, which is currently passed as a query parameter. `/health` is open. The CC hook calls `/pretooluse` and `/activity` on localhost; those are daemon-facing hook routes, not phone APIs.
 - Live updates use a JSON WebSocket at `/ws` with a session token in the URL. Client sends `hello` with `protocolVersion: 1` and optional `lastEventId`, then `ping`, `release`, or `subscribe`; server sends `welcome`, replay/live `event`, `released`, `pong`, or `error`. Welcome includes pending decisions, permission mode/autopilot, optional preflight and standing orders. The phone distinguishes historical replay from live prompts.
 - Heartbeats run every 20 seconds from the app; after two missed pongs (about 40 seconds) the app treats the connection as silently dropped. Reconnect uses exponential backoff from 1 to 30 seconds with ±30% jitter. Foregrounding or network change requests an immediate reconnect. Daemon heartbeat is 30 seconds. When the OS suspends the app or the LAN/daemon is unreachable, the app cannot promise a live socket; it reconnects on resume. This is not a background push channel.
@@ -173,7 +204,7 @@ These are not sliders in LAYOUT TUNING, but code labels them as tuned interactio
 - Flutter lifecycle observer marks app foreground/background and triggers reconnect on resume. It does not keep a continuous WebSocket alive when iOS suspends the app.
 - Camera QR scanning, local-network discovery, device installation/signing/TestFlight/App Store packaging, iOS haptics/audio behavior and home-indicator/safe-area layout need device validation.
 - No APNs notification registration/delivery implementation, notification service extension, WidgetKit extension, ActivityKit Live Activity/Dynamic Island, background task registration, share extension/sheet integration, or app-group sharing was found in the app target. README/backlog references push as future P3; don't count it as shipped.
-- App is mobile-only and portrait-locked for iPhone by main entry. iPad orientation settings permit landscape in `Info.plist`, so the effective tablet behavior is not established by this inspection.
+- App is mobile-only and portrait-locked for iPhone by main entry. Tablet orientation settings permit landscape in `Info.plist`, so the effective tablet behavior is not established by this inspection.
 
 ## 7. Visible technical debt / bug classes
 
@@ -192,9 +223,7 @@ This is a code-based risk inventory, not a test result or claim that each bug is
 
 ## Open questions (code does not decide these)
 
-- Is Android a required product target, or only an optional later port?
 - Should the rebuild keep Flutter as the app shell, given the actual existing code, or is a SwiftUI rewrite explicitly intended?
-- Must robot/world visuals remain available on Android, and must the same Blender asset/animation authoring pipeline serve both OSes?
 - Which states need distinct canonical poses (blocked, completed, failed/error, maintenance), and should state transitions preserve phase/progress through reconnect/replay?
 - What are current app install size, cold/warm start time, steady-state memory, battery/thermal profile and max concurrent robot count? None can be reliably inferred from source; measure on hardware with a spike.
 - Which 3D style is desired: true perspective 3D, 2.5D orthographic scene, or rigged 3D characters over painted 2D rooms?
