@@ -10,6 +10,7 @@ const HEARTBEAT_SECONDS := 20.0
 const MAX_MISSED_PONGS := 2
 const BASE_BACKOFF := 1.0
 const MAX_BACKOFF := 30.0
+const WS_HANDSHAKE_TIMEOUT_SECONDS := 8.0
 var _payload: Dictionary = {}
 var _session_token := ""
 var _native
@@ -38,6 +39,9 @@ var _foreground := true
 var _interfaces_check := 0.0
 var _interface_signature := ""
 var _release_requests: Dictionary = {}
+var _pair_request_url := ""
+var _pair_started_msec := 0
+var _ws_handshake_elapsed := -1.0
 
 
 func _ready() -> void:
@@ -59,11 +63,17 @@ func _process(delta: float) -> void:
 	if state == WebSocketPeer.STATE_OPEN:
 		if not _was_open:
 			_was_open = true
+			_ws_handshake_elapsed = -1.0
 			_heartbeat_elapsed = 0.0
 			_missed_pongs = 0
 			_ping_outstanding = false
-			_set_connection("ansluter", "WebSocket öppen, väntar på welcome")
-			_socket.send_text(JSON.stringify({"type": "hello", "protocolVersion": PROTOCOL_VERSION, "lastEventId": _last_event_id if not _last_event_id.is_empty() else null}))
+			_set_connection("ansluter", "WebSocket öppen; skickar hello och väntar på welcome")
+			var hello := {"type": "hello", "protocolVersion": PROTOCOL_VERSION, "lastEventId": _last_event_id if not _last_event_id.is_empty() else null}
+			var hello_err := _socket.send_text(JSON.stringify(hello))
+			_pair_trace("ws.hello", "protocolVersion=%d lastEventId=%s send_error=%d" % [PROTOCOL_VERSION, _last_event_id if not _last_event_id.is_empty() else "null", hello_err])
+			if hello_err != OK:
+				_drop("WebSocket öppnade men hello kunde inte skickas (fel %d)" % hello_err)
+				return
 		while _socket.get_available_packet_count() > 0:
 			_handle_frame(_socket.get_packet().get_string_from_utf8())
 		_heartbeat_elapsed += delta
@@ -78,9 +88,20 @@ func _process(delta: float) -> void:
 			_socket.send_text(JSON.stringify({"type": "ping"}))
 	elif _was_open and state != WebSocketPeer.STATE_CONNECTING:
 		_was_open = false
-		_schedule_reconnect("WebSocket stängd (%s)" % _socket.get_close_code())
+		_pair_trace("ws.closed", "after-open code=%d reason=%s" % [_socket.get_close_code(), _socket.get_close_reason()])
+		_schedule_reconnect("WebSocket stängd (kod %d: %s)" % [_socket.get_close_code(), _socket.get_close_reason()])
 	elif state == WebSocketPeer.STATE_CLOSED and _session_token != "" and _reconnect_at < 0.0:
-		_schedule_reconnect("frånkopplad")
+		_ws_handshake_elapsed = -1.0
+		var close_code := _socket.get_close_code()
+		var close_reason := _socket.get_close_reason()
+		_pair_trace("ws.closed", "before-open code=%d reason=%s" % [close_code, close_reason])
+		_schedule_reconnect("WebSocket kunde inte ansluta (kod %d: %s)" % [close_code, close_reason if not close_reason.is_empty() else "daemon svarade inte" ])
+	if state == WebSocketPeer.STATE_CONNECTING and _ws_handshake_elapsed >= 0.0:
+		_ws_handshake_elapsed += delta
+		if _ws_handshake_elapsed >= WS_HANDSHAKE_TIMEOUT_SECONDS:
+			_ws_handshake_elapsed = -1.0
+			_drop("WebSocket-handshake timeout efter %d s mot %s:%d" % [int(WS_HANDSHAKE_TIMEOUT_SECONDS), str(_payload.get("host", "?")), int(_payload.get("port", 0))])
+			return
 	if _reconnect_at >= 0.0 and Time.get_ticks_msec() / 1000.0 >= _reconnect_at:
 		_connect_now()
 	_interfaces_check += delta
@@ -242,20 +263,22 @@ func _scan_qr() -> void:
 
 
 func _on_qr_scanned(raw_value: String) -> void:
-	_process_pairing_payload(raw_value)
+	_pair_trace("scanner.result", "QR-signal mottagen, rawLength=%d" % raw_value.length())
+	_set_pairing_status("QR läst (%d tecken). Normaliserar och avkodar …" % raw_value.length())
+	_process_pairing_payload(raw_value, "QR-skanner")
 
 
 func _on_scan_cancelled() -> void:
-	_pair_error.text = "QR-skanningen avbröts."
+	_set_pairing_status("QR-skanningen avbröts.")
 
 
 func _on_camera_denied() -> void:
-	_pair_error.text = "Kamerabehörighet nekad. Tillåt kameraåtkomst i Inställningar."
+	_set_pairing_status("Kamerabehörighet nekad. Tillåt kameraåtkomst i Inställningar.")
 	_show_manual_pairing()
 
 
 func _on_scanner_error(message: String) -> void:
-	_pair_error.text = message
+	_set_pairing_status("QR-skannerfel: %s" % message)
 	_show_manual_pairing()
 
 
@@ -268,11 +291,11 @@ func _show_manual_pairing() -> void:
 
 func _paste_clipboard() -> void:
 	_pair_field.text = _clean_payload(DisplayServer.clipboard_get())
-	_pair_error.text = ""
+	_set_pairing_status("")
 
 
 func _submit_manual_payload() -> void:
-	_process_pairing_payload(_pair_field.text)
+	_process_pairing_payload(_pair_field.text, "manuell inmatning")
 
 
 func _clean_payload(raw: String) -> String:
@@ -287,65 +310,83 @@ func _clean_payload(raw: String) -> String:
 	return cleaned
 
 
-func _process_pairing_payload(raw: String) -> void:
+func _process_pairing_payload(raw: String, source := "okänd källa") -> void:
 	var cleaned := _clean_payload(raw)
+	_pair_trace("payload.normalize", "source=%s rawLength=%d normalizedLength=%d changed=%s" % [source, raw.length(), cleaned.length(), str(cleaned != raw)])
 	if cleaned.is_empty():
-		_pair_error.text = "Pairing-fältet är tomt."
+		_set_pairing_status("Pairing-fältet är tomt.")
 		return
 	var normalized := cleaned.replace("-", "+").replace("_", "/")
 	while normalized.length() % 4 != 0:
 		normalized += "="
 	var bytes := Marshalls.base64_to_raw(normalized)
 	if bytes.is_empty():
-		_pair_error.text = "Payloaden kunde inte avkodas. Skanna daemonens WERKZ QR-kod."
+		_pair_trace("payload.decode", "base64-failure normalizedLength=%d" % normalized.length())
+		_set_pairing_status("Payloaden kunde inte avkodas som base64url. Skanna daemonens WERKZ QR-kod.")
 		return
 	var decoded := bytes.get_string_from_utf8()
 	var payload: Variant = JSON.parse_string(decoded)
 	if not payload is Dictionary:
-		_pair_error.text = "Payloaden kunde inte avkodas som JSON."
+		_pair_trace("payload.decode", "JSON-failure decodedLength=%d" % decoded.length())
+		_set_pairing_status("Payloaden kunde inte avkodas som JSON.")
 		return
+	_pair_trace("payload.decode", "ok host=%s port=%s tokenLength=%d" % [str(payload.get("host", "<saknas>")), str(payload.get("port", "<saknas>")), str(payload.get("token", "")).length()])
 	var missing: PackedStringArray = []
 	for key in ["host", "port", "token"]:
 		if not payload.has(key):
 			missing.append(key)
 	if not missing.is_empty():
-		_pair_error.text = "Pairing-payload saknar fält: %s." % ", ".join(missing)
+		_set_pairing_status("Pairing-payload saknar fält: %s." % ", ".join(missing))
 		return
 	if not payload["host"] is String or not payload["port"] is int or not payload["token"] is String:
-		_pair_error.text = "Pairing-payload saknar giltiga host, port eller token-fält."
+		_set_pairing_status("Pairing-payload har ogiltiga host-, port- eller token-fält.")
 		return
 	_pending_payload = payload
 	_http_pair = HTTPRequest.new()
+	_http_pair.timeout = 8.0
 	add_child(_http_pair)
 	_http_pair.request_completed.connect(_on_pair_completed)
 	var url := "http://%s:%s/pair" % [str(payload.host), str(payload.port)]
+	_pair_request_url = url
+	_pair_started_msec = Time.get_ticks_msec()
+	_pair_trace("pair.request", "POST %s content-type=application/json tokenLength=%d" % [url, str(payload.token).length()])
+	_set_pairing_status("Skickar POST %s …" % url)
 	var err := _http_pair.request(url, PackedStringArray(["Content-Type: application/json"]), HTTPClient.METHOD_POST, JSON.stringify({"token": str(payload.token)}))
 	if err != OK:
 		_http_pair.queue_free()
 		_http_pair = null
-		_pair_error.text = "Nådde inte daemonen på %s:%s (HTTP-fel %s)." % [str(payload.host), str(payload.port), err]
+		_pair_trace("pair.request", "request() rejected locally error=%d" % err)
+		_set_pairing_status("Kunde inte starta POST %s (Godot HTTP-fel %d). Kontrollera Lokalt nätverk för Werkz." % [url, err])
 		_pending_payload.clear()
 	else:
-		_pair_error.text = "Ansluter till daemonen på %s:%s …" % [str(payload.host), str(payload.port)]
+		_pair_trace("pair.request", "request queued; väntar max 8 s")
 
 
 func _on_pair_completed(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var reply_text := body.get_string_from_utf8()
+	var reply: Variant = JSON.parse_string(reply_text) if not reply_text.is_empty() else null
+	var elapsed_ms := Time.get_ticks_msec() - _pair_started_msec
+	_pair_trace("pair.response", "url=%s result=%d (%s) status=%d elapsedMs=%d body=%s" % [_pair_request_url, result, _http_result_name(result), code, elapsed_ms, _redact_pair_response(reply, reply_text)])
 	if is_instance_valid(_http_pair):
 		_http_pair.queue_free()
 	_http_pair = null
 	if result != HTTPRequest.RESULT_SUCCESS:
-		_pair_error.text = "Nådde inte daemonen på %s:%s. Kontrollera att daemonen kör och att båda enheterna är på samma nätverk." % [str(_pending_payload.get("host", "?")), str(_pending_payload.get("port", "?"))]
+		_set_pairing_status("POST %s misslyckades: %s (resultat %d, HTTP %d). Kontrollera att daemonen kör, att Lokalt nätverk är på för Werkz och att ATS tillåter LAN-HTTP." % [_pair_request_url, _http_result_name(result), result, code])
 		_pending_payload.clear()
 		return
-	var reply: Variant = JSON.parse_string(body.get_string_from_utf8())
 	if code != 200 or not reply is Dictionary or not reply.has("sessionToken"):
 		var daemon_error := str(reply.get("error", "HTTP %s" % code)) if reply is Dictionary else "HTTP %s" % code
+		_pair_trace("pair.rejected", "daemonMessage=%s" % daemon_error)
 		if daemon_error.contains("already used"):
-			_pair_error.text = "Pairing-token har redan använts. Be datorn skapa en ny QR-kod med `werkz qr`."
+			_set_pairing_status("Daemonen avvisade pairing-token: redan använd. Skapa en ny QR-kod med `werkz qr` (HTTP %d)." % code)
 		elif daemon_error.contains("does not match"):
-			_pair_error.text = "Pairing-token har gått ut eller hör till en annan daemon. Be datorn skapa en ny QR-kod med `werkz qr`."
+			_set_pairing_status("Daemonen avvisade pairing-token: den har gått ut eller tillhör en annan daemon (HTTP %d). Skapa ny QR med `werkz qr`." % code)
 		else:
-			_pair_error.text = "Pairing misslyckades på %s:%s: %s" % [str(_pending_payload.get("host", "?")), str(_pending_payload.get("port", "?")), daemon_error]
+			_set_pairing_status("Daemonen svarade HTTP %d på %s: %s" % [code, _pair_request_url, daemon_error])
+		_pending_payload.clear()
+		return
+	if str(reply.sessionToken).is_empty():
+		_set_pairing_status("POST %s svarade HTTP 200 men sessionToken var tom." % _pair_request_url)
 		_pending_payload.clear()
 		return
 	var host := str(_pending_payload.get("host", ""))
@@ -354,15 +395,22 @@ func _on_pair_completed(result: int, code: int, _headers: PackedStringArray, bod
 	_payload = {"host": host, "port": port}
 	_last_event_id = ""
 	_seen_ids.clear()
-	if _native == null or not _native.keychain_save(host, port, _session_token, _last_event_id):
+	_pair_trace("keychain.save", "begin host=%s port=%d sessionTokenLength=%d lastEventId=empty" % [host, port, _session_token.length()])
+	_set_pairing_status("Daemonen accepterade pairing (HTTP 200). Sparar session i Keychain …")
+	var saved: bool = false
+	if _native != null:
+		saved = bool(_native.keychain_save(host, port, _session_token, _last_event_id))
+	_pair_trace("keychain.save", "success=%s" % str(saved))
+	if not saved:
 		_session_token = ""
 		_payload.clear()
 		_pending_payload.clear()
-		_pair_error.text = "Kunde inte spara sessionen i iOS Keychain. Försök igen."
+		_set_pairing_status("/pair lyckades men iOS Keychain-sparningen misslyckades. Kontrollera pluginen; sessionen sparades inte.")
 		return
 	_pending_payload.clear()
 	_pair_field.text = ""
-	_pair_error.text = ""
+	_set_pairing_status("Pairing sparad. Startar WebSocket till %s:%d …" % [host, port])
+	_pair_trace("pair.complete", "Keychain save ok; starting websocket host=%s port=%d" % [host, port])
 	_show_pairing_view(false)
 	_connect_now()
 
@@ -444,22 +492,31 @@ func _connect_now() -> void:
 	_was_open = false
 	_socket = WebSocketPeer.new()
 	var url := "ws://%s:%s/ws?token=%s" % [str(_payload.host), str(_payload.port), str(_session_token).uri_encode()]
+	var safe_url := "ws://%s:%s/ws?token=<redacted>" % [str(_payload.host), str(_payload.port)]
+	_pair_trace("ws.connect", "url=%s" % safe_url)
 	var err := _socket.connect_to_url(url)
 	if err != OK:
-		_schedule_reconnect("WebSocket connect-fel %s" % err)
+		_ws_handshake_elapsed = -1.0
+		_pair_trace("ws.connect", "connect_to_url failed error=%d" % err)
+		_schedule_reconnect("WebSocket kunde inte starta anslutningen (fel %d) till %s:%d" % [err, str(_payload.host), int(_payload.port)])
 	else:
-		_set_connection("ansluter", "försöker ansluta till %s:%s" % [str(_payload.host), str(_payload.port)])
+		_ws_handshake_elapsed = 0.0
+		_set_connection("ansluter", "WebSocket-handshake till %s:%s pågår" % [str(_payload.host), str(_payload.port)])
 
 
 func _handle_frame(text: String) -> void:
 	var msg: Variant = JSON.parse_string(text)
 	if not msg is Dictionary:
+		_pair_trace("ws.frame", "JSON decode failed frameLength=%d" % text.length())
+		_set_connection("frånkopplad", "WebSocket skickade ogiltig JSON (se debuglogg).")
 		return
 	match str(msg.get("type", "")):
 		"welcome":
+			var pending: Array = msg.get("pending", [])
+			_pair_trace("ws.welcome", "welcome received pendingCount=%d" % pending.size())
 			_backoff = BASE_BACKOFF
 			_set_connection("ansluten", "daemon online")
-			pending_received.emit(msg.get("pending", []))
+			pending_received.emit(pending)
 		"event":
 			var event: Dictionary = msg.get("event", {})
 			var id := str(event.get("eventId", ""))
@@ -480,7 +537,10 @@ func _handle_frame(text: String) -> void:
 			if is_instance_valid(request):
 				request.queue_free()
 		"error":
+			_pair_trace("ws.error", "daemonMessage=%s" % str(msg.get("message", "unknown")))
 			_schedule_reconnect("daemon error: %s" % str(msg.get("message", "unknown")))
+		_:
+			_pair_trace("ws.frame", "unhandled frame type=%s" % str(msg.get("type", "<saknas>")))
 
 
 func release_decision(decision_id: String, decision: String, card: Node) -> void:
@@ -530,6 +590,51 @@ func _set_connection(state: String, reason: String) -> void:
 	if is_instance_valid(_status_row_label):
 		_status_row_label.text = "%s — %s" % [state.capitalize(), reason]
 	connection_changed.emit(state, reason)
+
+
+func _set_pairing_status(message: String) -> void:
+	_pair_error.text = message
+	if is_instance_valid(_status):
+		_status.text = message if not message.is_empty() else "Frånkopplad — skanna daemonens QR-kod"
+	if not message.is_empty():
+		_pair_trace("status", message)
+
+
+func _pair_trace(stage: String, detail: String) -> void:
+	if OS.is_debug_build():
+		print("[Werkz Pairing] %s | %s" % [stage, detail])
+
+
+func _redact_pair_response(reply: Variant, raw_body: String) -> String:
+	if reply is Dictionary:
+		var safe_reply: Dictionary = reply.duplicate(true)
+		if safe_reply.has("sessionToken"):
+			var token_length := str(safe_reply["sessionToken"]).length()
+			safe_reply["sessionToken"] = "<redacted; length=%d>" % token_length
+		return JSON.stringify(safe_reply)
+	return raw_body.substr(0, 512)
+
+
+func _http_result_name(result: int) -> String:
+	match result:
+		HTTPRequest.RESULT_SUCCESS:
+			return "success"
+		HTTPRequest.RESULT_CANT_CONNECT:
+			return "cannot-connect"
+		HTTPRequest.RESULT_CANT_RESOLVE:
+			return "cannot-resolve"
+		HTTPRequest.RESULT_CONNECTION_ERROR:
+			return "connection-error"
+		HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			return "tls-handshake-error"
+		HTTPRequest.RESULT_NO_RESPONSE:
+			return "no-response"
+		HTTPRequest.RESULT_TIMEOUT:
+			return "timeout"
+		HTTPRequest.RESULT_REQUEST_FAILED:
+			return "request-failed"
+		_:
+			return "request-result-%d" % result
 
 
 func _network_signature() -> String:
