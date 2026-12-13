@@ -4,6 +4,7 @@ const CAMERA_SCRIPT := preload("res://scripts/camera_director.gd")
 const METRICS_SCRIPT := preload("res://scripts/performance_overlay.gd")
 const SAFE_AREA_SCRIPT := preload("res://scripts/safe_area.gd")
 const REQUISITION_CARD_SCRIPT := preload("res://scripts/requisition_card.gd")
+const DAEMON_CLIENT_SCRIPT := preload("res://scripts/daemon_client.gd")
 const WORLD_LAYOUT_PATH := "res://content/world_layout.json"
 const COLLISION_WORLD := 1
 const COLLISION_WALLS := 4
@@ -26,6 +27,7 @@ var _layout: Dictionary = {}
 var _robots: Array[Dictionary] = []
 var _robot_nodes: Dictionary = {}
 var _robot_names: Dictionary = {}
+var _worker_robot_ids: Dictionary = {}
 var _waypoint_positions: Dictionary = {}
 var _waypoint_neighbors: Dictionary = {}
 var _desk_arrivals: Dictionary = {}
@@ -52,6 +54,10 @@ var _camera_tuning_active := false
 var _two_touch_centroid := Vector2.ZERO
 var _decision_card_active := false
 var _gestures_before_decision_card := false
+var _decision_card: Node
+var _daemon_client: Node
+var _pending_card_queue: Array[Dictionary] = []
+var _queued_decision_ids: Dictionary = {}
 
 
 func _init() -> void:
@@ -81,10 +87,16 @@ func _ready() -> void:
 	metrics.overlay_visibility_changed.connect(_on_debug_overlay_visibility_changed)
 	add_child(metrics)
 	_create_camera_tuning_ui()
-	var decision_card = REQUISITION_CARD_SCRIPT.new()
-	decision_card.name = "RequisitionCard"
-	decision_card.active_changed.connect(_on_decision_card_active_changed)
-	add_child(decision_card)
+	_decision_card = REQUISITION_CARD_SCRIPT.new()
+	_decision_card.name = "RequisitionCard"
+	_decision_card.active_changed.connect(_on_decision_card_active_changed)
+	_decision_card.decision_swiped.connect(_on_decision_swiped)
+	add_child(_decision_card)
+	_daemon_client = DAEMON_CLIENT_SCRIPT.new()
+	_daemon_client.name = "DaemonClient"
+	_daemon_client.event_received.connect(_on_daemon_event)
+	_daemon_client.pending_received.connect(_on_pending_snapshot)
+	add_child(_daemon_client)
 	await get_tree().process_frame
 	if is_instance_valid(metrics):
 		metrics.set_engine_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
@@ -752,6 +764,7 @@ func _create_robot(config: Dictionary) -> void:
 		"phase": 0.0,
 		"start_desk": start_desk,
 		"destination_desk": destination_desk,
+		"worker_state": "idle",
 	})
 
 
@@ -776,8 +789,11 @@ func _advance_robot(index: int, delta: float) -> void:
 			waypoint = target_index
 			robot["waypoint"] = waypoint
 			if waypoint == path.size() - 1 or waypoint == 0:
-				robot["direction"] = -direction
-				robot["wait"] = float(robot["pause_seconds"])
+				if String(robot.get("worker_state", "idle")) == "working":
+					robot["wait"] = 999999.0
+				else:
+					robot["direction"] = -direction
+					robot["wait"] = float(robot["pause_seconds"])
 			moving = false
 		else:
 			root.position = root.position.move_toward(target, float(robot["speed"]) * delta)
@@ -1070,6 +1086,85 @@ func _on_decision_card_active_changed(active: bool) -> void:
 	else:
 		camera.gestures_enabled = _gestures_before_decision_card
 		metrics.set_mode("overview")
+		_show_next_pending_card()
+
+
+func _on_daemon_event(event: Dictionary, replay: bool) -> void:
+	var event_type := str(event.get("eventType", ""))
+	var worker_id := str(event.get("workerId", ""))
+	var state := ""
+	match event_type:
+		"worker.dispatched": state = "walking"
+		"task.started", "decision.requested": state = "working"
+		"job.completed", "job.failed", "decision.approved", "decision.denied": state = "maintenance"
+	if state != "" and not worker_id.is_empty() and worker_id != "null":
+		_set_worker_state(worker_id, state)
+	# Replay is history: restore worker state but never raise a live card/overlay.
+	if replay:
+		return
+	if event_type == "decision.requested":
+		var decision: Dictionary = event.get("payload", {}).duplicate(true)
+		decision["workerId"] = worker_id
+		_queue_decision(decision)
+
+
+func _set_worker_state(worker_id: String, state: String) -> void:
+	var robot_id := String(_worker_robot_ids.get(worker_id, ""))
+	if robot_id.is_empty():
+		var configs: Array = _layout.get("robots", [])
+		if configs.is_empty():
+			return
+		var config: Dictionary = configs[_worker_robot_ids.size() % configs.size()].duplicate(true)
+		config["id"] = worker_id
+		config["name"] = "CC / " + worker_id
+		config["initial_delay"] = 0.0
+		_create_robot(config)
+		robot_id = worker_id
+		_worker_robot_ids[worker_id] = robot_id
+	for i in range(_robots.size()):
+		var robot: Dictionary = _robots[i]
+		if String(robot["id"]) != robot_id:
+			continue
+		robot["worker_state"] = state
+		if state == "walking":
+			robot["direction"] = 1
+			robot["wait"] = 0.0
+		elif state == "working":
+			var path: Array = robot["path"]
+			if int(robot["waypoint"]) >= path.size() - 1:
+				robot["wait"] = 999999.0
+			else:
+				robot["direction"] = 1
+				robot["wait"] = 0.0
+		elif state == "maintenance":
+			robot["wait"] = 999999.0
+		_robots[i] = robot
+		return
+
+
+func _on_pending_snapshot(pending: Array) -> void:
+	for item in pending:
+		if item is Dictionary:
+			_queue_decision(item)
+
+
+func _queue_decision(decision: Dictionary) -> void:
+	var id := str(decision.get("decisionId", ""))
+	if id.is_empty() or _queued_decision_ids.has(id):
+		return
+	_queued_decision_ids[id] = true
+	_pending_card_queue.append(decision)
+	_show_next_pending_card()
+
+
+func _show_next_pending_card() -> void:
+	if _pending_card_queue.is_empty() or _decision_card_active or not is_instance_valid(_decision_card):
+		return
+	_decision_card.show_decision(_pending_card_queue.pop_front())
+
+
+func _on_decision_swiped(decision_id: String, decision: String) -> void:
+	_daemon_client.release_decision(decision_id, decision, _decision_card)
 
 
 func _on_follow_state_changed(active: bool, robot_id: String) -> void:

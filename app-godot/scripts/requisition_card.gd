@@ -1,6 +1,7 @@
 extends CanvasLayer
 
 signal active_changed(active: bool)
+signal decision_swiped(decision_id: String, decision: String)
 
 const FIXTURE_PATH := "res://content/requisition_fixture.json"
 const STAMP_AUDIO := preload("res://assets/sfx/stamp.wav")
@@ -64,6 +65,10 @@ var _next_button: Button
 var _audio: AudioStreamPlayer
 var _mono_font: SystemFont
 var _mono_bold_font: SystemFont
+var _active_decision_id := ""
+var _release_waiting := false
+var _release_error := ""
+var _test_card_enabled := false
 
 
 func _ready() -> void:
@@ -85,11 +90,11 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--reduced-effects":
 			reduced_effects = true
-	_base_position.y = maxf(40.0, _safe_top_logical() + 8.0)
+	_base_position.y = maxf(140.0, _safe_top_logical() + 8.0)
 	if OS.is_debug_build():
 		_base_position.y = maxf(_base_position.y, 166.0) # Keep the live performance overlay unobstructed.
 	_create_ui()
-	_show_new_card()
+	_next_button.visible = OS.is_debug_build()
 
 
 func _safe_top_logical() -> float:
@@ -221,14 +226,14 @@ func _create_ui() -> void:
 
 	_next_button = Button.new()
 	_next_button.name = "SendNextTestCard"
-	_next_button.text = "SEND NEXT TEST CARD"
+	_next_button.text = "SEND TEST CARD"
 	_next_button.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_next_button.offset_left = 18
 	_next_button.offset_right = -18
 	_next_button.offset_top = -66
 	_next_button.offset_bottom = -18
 	_next_button.visible = false
-	_next_button.pressed.connect(_show_new_card)
+	_next_button.pressed.connect(show_test_card)
 	_next_button.add_theme_stylebox_override("normal", _button_style())
 	_next_button.add_theme_stylebox_override("hover", _button_style())
 	_next_button.add_theme_stylebox_override("pressed", _button_style())
@@ -273,7 +278,7 @@ func _button_style() -> StyleBoxFlat:
 
 
 func _rebuild_fixture_content() -> void:
-	_req_label.text = "REQUISITION %s-%04d" % [String(_fixture["requisition_no"]).get_slice("-", 0), 184 + _requisition_index]
+	_req_label.text = "REQUISITION %s" % String(_fixture.get("requisition_no", "R-0184"))
 	for child in _chips.get_children():
 		child.queue_free()
 	_add_chip("WORKER", String(_fixture["worker"]), GUNMETAL)
@@ -304,6 +309,8 @@ func _add_chip(key: String, value: String, color: Color) -> void:
 
 
 func _show_new_card() -> void:
+	if not _test_card_enabled:
+		return
 	_requisition_index += 1
 	_rebuild_fixture_content()
 	_committing = false
@@ -319,6 +326,8 @@ func _show_new_card() -> void:
 	_stamp_panel.modulate.a = 0.0
 	_next_button.visible = false
 	_card_active = true
+	_test_card_enabled = false
+	_active_decision_id = "test-%d" % _requisition_index
 	active_changed.emit(true)
 	if _enter_tween != null and _enter_tween.is_running():
 		_enter_tween.kill()
@@ -455,10 +464,47 @@ func _commit(decision: String) -> void:
 	_committing = true
 	_decision = decision
 	_touch_index = -1
+	_release_waiting = true
+	_release_error = ""
+	decision_swiped.emit(_active_decision_id, decision)
+	_stamp_label.text = "SENDING…"
+	_stamp_label.add_theme_color_override("font_color", MACHINE)
+	_stamp_panel.add_theme_stylebox_override("panel", _panel_style(Color(0, 0, 0, 0), MACHINE, 3, 22, 22, 10, 10))
+	return
+
+
+func release_confirmed(decision_id: String) -> void:
+	if decision_id != _active_decision_id or not _release_waiting:
+		return
+	_release_waiting = false
+	_start_commit_animation()
+
+
+func release_failed(decision_id: String, reason: String) -> void:
+	if decision_id != _active_decision_id:
+		return
+	_release_waiting = false
+	_committing = false
+	_decision = ""
+	_release_error = reason
+	_stamp_label.text = "RETRY: " + reason
+	_stamp_label.add_theme_color_override("font_color", STAMP_RED)
+	_stamp_panel.visible = true
+	_stamp_panel.modulate.a = 1.0
+	_stamp_panel.scale = Vector2.ONE
+	_card.position = _base_position
+	_card.rotation = 0.0
+	_drag = Vector2.ZERO
+	_card.visible = true
+	_card_active = true
+	active_changed.emit(true)
+
+
+func _start_commit_animation() -> void:
 	if _fly_tween != null and _fly_tween.is_running():
 		_fly_tween.kill()
-	var color: Color = APPROVAL_GREEN if decision == "allow" else STAMP_RED
-	_stamp_label.text = "APPROVED" if decision == "allow" else "DENIED"
+	var color: Color = APPROVAL_GREEN if _decision == "allow" else STAMP_RED
+	_stamp_label.text = "APPROVED" if _decision == "allow" else "DENIED"
 	_stamp_label.add_theme_color_override("font_color", color)
 	_stamp_panel.add_theme_stylebox_override("panel", _panel_style(Color(0, 0, 0, 0), color, 5, 22, 22, 10, 10))
 	Haptics.impact("heavy")
@@ -519,7 +565,66 @@ func _process(delta: float) -> void:
 		_card_active = false
 		_committing = false
 		active_changed.emit(false)
-		_next_button.visible = OS.is_debug_build()
+		_next_button.visible = OS.is_debug_build() and not _card_active
+
+
+func show_decision(decision: Dictionary) -> void:
+	if _card_active:
+		return
+	var id := str(decision.get("decisionId", ""))
+	if id.is_empty():
+		return
+	_active_decision_id = id
+	_requisition_index += 1
+	var diff_lines: Array = []
+	for line in decision.get("diffCore", []):
+		if line is Dictionary:
+			var sign := str(line.get("sign", " "))
+			diff_lines.append({"kind": "add" if sign == "+" else ("remove" if sign == "-" else "context"), "text": "%s%s" % [sign, str(line.get("text", ""))]})
+	if diff_lines.is_empty():
+		diff_lines.append({"kind": "context", "text": "(no diff — command decision)"})
+	_fixture = {
+		"requisition_no": _requisition_number(id),
+		"worker": str(decision.get("workerId", "WORKER")),
+		"decision_class": str(decision.get("decisionClass", "unknown")).to_upper(),
+		"flag": str(decision.get("destructiveCategory", "REVERSIBLE")),
+		"tool": str(decision.get("toolCategory", "Tool")),
+		"diff_lines": diff_lines,
+	}
+	_rebuild_fixture_content()
+	_release_waiting = false
+	_release_error = ""
+	_committing = false
+	_decision = ""
+	_drag = Vector2.ZERO
+	_preview_progress = 0.0
+	_card.position = _base_position + Vector2(0.0, get_viewport().get_visible_rect().size.y)
+	_card.rotation = 0.0
+	_card.modulate.a = 1.0
+	_card.visible = true
+	_stamp_panel.visible = false
+	_stamp_panel.modulate.a = 0.0
+	_next_button.visible = false
+	_card_active = true
+	active_changed.emit(true)
+	_enter_tween = create_tween()
+	_enter_tween.tween_method(_set_enter_progress, 0.0, 1.0, float(ENTER_MS) / 1000.0)
+
+
+func _requisition_number(decision_id: String) -> String:
+	var tail := decision_id.replace("-", "")
+	if tail.is_empty():
+		return "00-A"
+	var number := tail.right(3).hex_to_int() % 100
+	var letter := char(65 + (tail.unicode_at(0) % 26))
+	return "%02d-%s" % [number, letter]
+
+
+func show_test_card() -> void:
+	if _card_active:
+		return
+	_test_card_enabled = true
+	_show_new_card()
 
 
 func _update_preview() -> void:
