@@ -1,4 +1,28 @@
-# S1 — On-device result
+# S1 — On-device results
+
+## S1b — Follow camera and room travel
+
+**Device:** Rickard's iPhone 12 (4 GB RAM), as reported by Rickard.
+**Build:** B112 · `3448580`.
+**Result:** Accepted on device. 10/10 switches between follow and overview completed without error.
+**Reported overlay:** transition max 24.8 ms, FPS 59.8, frame-time p95 16.7 ms.
+
+## S1c — Bounded overview and wall fading
+
+**Device:** Rickard's iPhone 12 (4 GB RAM), as reported by Rickard.
+**Build:** B113 · `1cca594`.
+**Result:** Accepted on device. No camera jumps or visible blinking were observed.
+**Reported overlay:** transition max 16.7 ms; FPS 58–60, with one dip to 53.5 FPS and p95 25.8 ms at maximum zoom-out.
+
+The overview limits and wall-fade values in `app-godot/content/camera_presets.json` are the device-approved defaults from B113. They are locked under Rule 8; changing them requires an explicitly flagged deviation and approval.
+
+### Follow-up observations
+
+- The FPS dip to 53.5 occurred at maximum zoom-out. Recheck that framing/performance tradeoff while tuning the building view.
+- In portrait, the current overview uses only about one third of the screen height for the wide building. Evaluate a vertically stacked floor layout later.
+- Interior walls should also fade out in follow mode.
+
+## S1 — Initial camera navigation
 
 **Device:** Rickard's iPhone 12 (4 GB RAM), as reported by Rickard.  
 **Result:** S1 accepted on device. Rickard reports that tapping the door or desk produced a smooth camera transition and opened the form.  
