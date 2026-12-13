@@ -3,6 +3,7 @@ extends Node3D
 const CAMERA_SCRIPT := preload("res://scripts/camera_director.gd")
 const METRICS_SCRIPT := preload("res://scripts/performance_overlay.gd")
 const SAFE_AREA_SCRIPT := preload("res://scripts/safe_area.gd")
+const REQUISITION_CARD_SCRIPT := preload("res://scripts/requisition_card.gd")
 const WORLD_LAYOUT_PATH := "res://content/world_layout.json"
 const COLLISION_WORLD := 1
 const COLLISION_WALLS := 4
@@ -49,6 +50,8 @@ var _camera_tuning_panel: PanelContainer
 var _camera_tuning_controls: Dictionary = {}
 var _camera_tuning_active := false
 var _two_touch_centroid := Vector2.ZERO
+var _decision_card_active := false
+var _gestures_before_decision_card := false
 
 
 func _init() -> void:
@@ -78,6 +81,10 @@ func _ready() -> void:
 	metrics.overlay_visibility_changed.connect(_on_debug_overlay_visibility_changed)
 	add_child(metrics)
 	_create_camera_tuning_ui()
+	var decision_card = REQUISITION_CARD_SCRIPT.new()
+	decision_card.name = "RequisitionCard"
+	decision_card.active_changed.connect(_on_decision_card_active_changed)
+	add_child(decision_card)
 	await get_tree().process_frame
 	if is_instance_valid(metrics):
 		metrics.set_engine_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
@@ -94,7 +101,7 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning or not _camera_allows_world_taps():
+	if _decision_card_active or _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning or not _camera_allows_world_taps():
 		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
@@ -123,7 +130,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning:
+	if _decision_card_active or _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning:
 		return
 	if event is InputEventScreenTouch:
 		_handle_screen_touch(event)
@@ -1049,6 +1056,20 @@ func _clear_touch_tracking() -> void:
 
 func _on_debug_overlay_visibility_changed(_visible: bool) -> void:
 	_clear_touch_tracking()
+
+
+func _on_decision_card_active_changed(active: bool) -> void:
+	if active == _decision_card_active:
+		return
+	_decision_card_active = active
+	_clear_touch_tracking()
+	if active:
+		_gestures_before_decision_card = camera.gestures_enabled
+		camera.gestures_enabled = false
+		metrics.set_mode("card")
+	else:
+		camera.gestures_enabled = _gestures_before_decision_card
+		metrics.set_mode("overview")
 
 
 func _on_follow_state_changed(active: bool, robot_id: String) -> void:

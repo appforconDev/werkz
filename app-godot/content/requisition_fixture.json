@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "requisition_no": "R-0184",
+  "worker": "M-04 / WELDING",
+  "decision_class": "STANDARD",
+  "flag": "REVERSIBLE",
+  "tool": "FILE PATCH",
+  "diff_lines": [
+    {"kind": "context", "text": "@@ materials/catalog.txt @@"},
+    {"kind": "remove", "text": "- steel plate: 8 mm"},
+    {"kind": "add", "text": "+ steel plate: 10 mm"},
+    {"kind": "context", "text": "  inspection: required"}
+  ]
+}

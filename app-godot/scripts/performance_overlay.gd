@@ -9,8 +9,8 @@ const WINDOW_SECONDS := 5.0
 var _samples: Array[float] = []
 var _sample_sum := 0.0
 var _mode := "overview"
-var _mode_frames := {"overview": 0, "transition": 0}
-var _mode_time := {"overview": 0.0, "transition": 0.0}
+var _mode_frames := {"overview": 0, "transition": 0, "card": 0}
+var _mode_time := {"overview": 0.0, "transition": 0.0, "card": 0.0}
 var _transition_max_ms := 0.0
 var _engine_first_frame_ms := -1.0
 var _refresh := 0.0
@@ -148,10 +148,11 @@ func _process(delta: float) -> void:
 	var static_mib := float(Performance.get_monitor(Performance.Monitor.MEMORY_STATIC)) / (1024.0 * 1024.0)
 	var overview_fps := _fps_for("overview")
 	var transition_fps := _fps_for("transition")
+	var card_fps := _fps_for("card")
 	var engine_first_frame := "pending" if _engine_first_frame_ms < 0.0 else "%.0f ms" % _engine_first_frame_ms
 	var follow_status := "ACTIVE · " + _followed_robot_id if _follow_active else "INACTIVE"
-	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ntransition max %.1f ms | engine first frame %s\nfollow %s" % [
-		average_fps, p95, static_mib, overview_fps, transition_fps, _transition_max_ms, engine_first_frame, follow_status,
+	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ncard %.1f FPS | transition max %.1f ms\nengine first frame %s\nfollow %s" % [
+		average_fps, p95, static_mib, overview_fps, transition_fps, card_fps, _transition_max_ms, engine_first_frame, follow_status,
 	]
 
 
