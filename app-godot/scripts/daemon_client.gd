@@ -20,6 +20,7 @@ var _status: Label
 var _pair_field: LineEdit
 var _pair_error: Label
 var _pairing_root: Control
+var _manual_pairing_controls: Array[Control] = []
 var _status_panel: PanelContainer
 var _status_row_label: Label
 var _pairing_visible := false
@@ -143,38 +144,52 @@ func _build_pairing_ui() -> void:
 	_status.add_theme_font_size_override("font_size", 12)
 	column.add_child(_status)
 	var scan_button := Button.new()
-	scan_button.text = "SKANNA QR-KOD"
+	scan_button.text = "SCAN PAIRING QR"
 	scan_button.custom_minimum_size = Vector2(0, 68)
 	scan_button.add_theme_font_size_override("font_size", 18)
 	scan_button.pressed.connect(_scan_qr)
 	column.add_child(scan_button)
 	var fallback := Label.new()
-	fallback.text = "ELLER KLISTRA IN PAYLOAD"
+	fallback.text = "PAIRING PAYLOAD"
 	fallback.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	fallback.add_theme_color_override("font_color", Color("4c5156"))
 	fallback.add_theme_font_size_override("font_size", 10)
 	column.add_child(fallback)
+	_manual_pairing_controls.append(fallback)
 	_pair_field = LineEdit.new()
 	_pair_field.placeholder_text = "base64url pairing-payload"
 	_pair_field.custom_minimum_size.y = 42
 	_pair_field.add_theme_font_size_override("font_size", 12)
 	column.add_child(_pair_field)
+	_manual_pairing_controls.append(_pair_field)
 	var paste_button := Button.new()
 	paste_button.text = "KLISTRA IN FRÅN URKLIPP"
 	paste_button.custom_minimum_size.y = 42
 	paste_button.pressed.connect(_paste_clipboard)
 	column.add_child(paste_button)
+	_manual_pairing_controls.append(paste_button)
 	var button := Button.new()
 	button.text = "PAIR"
 	button.custom_minimum_size.y = 42
 	button.pressed.connect(_submit_manual_payload)
 	column.add_child(button)
+	_manual_pairing_controls.append(button)
 	_pair_error = Label.new()
 	_pair_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_pair_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_pair_error.add_theme_color_override("font_color", Color("a02020"))
 	_pair_error.add_theme_font_size_override("font_size", 11)
 	column.add_child(_pair_error)
+	_manual_pairing_controls.append(_pair_error)
+	for control in _manual_pairing_controls:
+		control.visible = false
+	var enter_by_hand := Button.new()
+	enter_by_hand.text = "ENTER BY HAND"
+	enter_by_hand.flat = true
+	enter_by_hand.add_theme_color_override("font_color", Color("4c5156"))
+	enter_by_hand.add_theme_font_size_override("font_size", 12)
+	enter_by_hand.pressed.connect(_show_manual_pairing)
+	column.add_child(enter_by_hand)
 	var status_bar := PanelContainer.new()
 	status_bar.position = Vector2(8, 8)
 	status_bar.size = Vector2(374, 40)
@@ -214,6 +229,8 @@ func _connect_native_plugin() -> void:
 	_native.connect("qr_scanned", _on_qr_scanned)
 	_native.connect("scan_cancelled", _on_scan_cancelled)
 	_native.connect("camera_denied", _on_camera_denied)
+	_native.connect("manual_entry_requested", _show_manual_pairing)
+	_native.connect("scanner_error", _on_scanner_error)
 
 
 func _scan_qr() -> void:
@@ -234,6 +251,19 @@ func _on_scan_cancelled() -> void:
 
 func _on_camera_denied() -> void:
 	_pair_error.text = "Kamerabehörighet nekad. Tillåt kameraåtkomst i Inställningar."
+	_show_manual_pairing()
+
+
+func _on_scanner_error(message: String) -> void:
+	_pair_error.text = message
+	_show_manual_pairing()
+
+
+func _show_manual_pairing() -> void:
+	for control in _manual_pairing_controls:
+		control.visible = true
+	if is_instance_valid(_pair_field):
+		_pair_field.grab_focus()
 
 
 func _paste_clipboard() -> void:
