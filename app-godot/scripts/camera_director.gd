@@ -13,6 +13,9 @@ var current_preset_id := ""
 var current_focus := Vector3.ZERO
 var gestures_enabled := false
 var is_transitioning := false
+var camera_state := "uninitialized"
+var _last_state_reason := ""
+var _transition_target_id := ""
 var follow_active := false
 var followed_robot_id := ""
 var _follow_target: Node3D
@@ -65,12 +68,13 @@ func activate_initial(id := "översikt") -> bool:
 	current_preset_id = id
 	current_focus = _vec3(p["focus"])
 	fov = float(p["fov"])
-	global_position = _constrain_position(current_focus, _vec3(p["position"]))
+	global_position = _vec3(p["position"]) if id == "översikt" else _constrain_position(current_focus, _vec3(p["position"]))
 	look_at(current_focus, Vector3.UP)
 	current = true
 	gestures_enabled = id == "översikt"
 	follow_active = false
 	_follow_target = null
+	_set_camera_state("overview" if id == "översikt" else "preset", "initial preset: " + id)
 	return true
 
 
@@ -90,10 +94,12 @@ func capture_state() -> Dictionary:
 	}
 
 
-func transition_to(id: String) -> bool:
+func transition_to(id: String, reason := "preset selection") -> bool:
 	if not presets.has(id):
 		push_error("Unknown camera preset: " + id)
 		return false
+	if id != "robot-follow":
+		_clear_follow_state(true)
 	var p: Dictionary = presets[id]
 	return await _transition_to_pose(
 		id,
@@ -102,6 +108,7 @@ func transition_to(id: String) -> bool:
 		float(p["fov"]),
 		float(p["transition_time"]),
 		String(p["easing"]),
+		reason,
 	)
 
 
@@ -122,6 +129,8 @@ func follow_robot(target: Node3D, robot_id: String) -> bool:
 		_follow_max_pitch = deg_to_rad(float(p["max_pitch_deg"]))
 		_follow_focus_height = float(p["focus_height"])
 		_follow_smooth_time = float(p["smooth_time"])
+		_follow_position_velocity = Vector3.ZERO
+		_follow_focus_velocity = Vector3.ZERO
 	var target_focus := target.global_position + Vector3(0.0, _follow_focus_height, 0.0)
 	var target_position := _follow_position_for(target_focus)
 	var ok := await _transition_to_pose(
@@ -131,6 +140,7 @@ func follow_robot(target: Node3D, robot_id: String) -> bool:
 		float(p["fov"]),
 		float(p["transition_time"]),
 		String(p["easing"]),
+		"robot selected: " + robot_id,
 	)
 	if not ok:
 		return false
@@ -144,8 +154,9 @@ func follow_robot(target: Node3D, robot_id: String) -> bool:
 	return true
 
 
-func return_to_overview() -> bool:
-	var ok := await transition_to("översikt")
+func return_to_overview(reason := "overview requested") -> bool:
+	_clear_follow_state(true)
+	var ok := await transition_to("översikt", reason)
 	if not ok:
 		return false
 	_clear_follow_state(true)
@@ -172,6 +183,7 @@ func restore_state(snapshot: Dictionary) -> bool:
 			float(preset["fov"]),
 			float(preset["transition_time"]),
 			String(preset["easing"]),
+			"restore follow camera for " + String(snapshot.get("followed_robot_id", "unknown")),
 		)
 		if follow_ok:
 			_follow_target = target
@@ -189,6 +201,7 @@ func restore_state(snapshot: Dictionary) -> bool:
 		float(snapshot["fov"]),
 		float(presets.get(String(snapshot.get("preset_id", "översikt")), {}).get("transition_time", 0.45)),
 		String(presets.get(String(snapshot.get("preset_id", "översikt")), {}).get("easing", "cubic_in_out")),
+		"restore previous camera after closing " + String(snapshot.get("preset_id", "unknown")),
 	)
 	var was_following := follow_active
 	_clear_follow_state(false)
@@ -198,14 +211,18 @@ func restore_state(snapshot: Dictionary) -> bool:
 	return ok
 
 
-func _transition_to_pose(id: String, target_position: Vector3, target_focus: Vector3, target_fov: float, duration: float, easing: String) -> bool:
+func _transition_to_pose(id: String, target_position: Vector3, target_focus: Vector3, target_fov: float, duration: float, easing: String, reason: String) -> bool:
 	if _tween and _tween.is_running():
 		_tween.kill()
 	var from_position := global_position
 	var from_focus := current_focus
 	var from_fov := fov
+	if camera_state == "follow":
+		_clear_follow_state(true)
+	_set_camera_state("transition", "%s -> %s (%s)" % [camera_state, id, reason])
 	_transition_max_frame_ms = 0.0
 	_transition_started_usec = Time.get_ticks_usec()
+	_transition_target_id = id
 	is_transitioning = true
 	gestures_enabled = false
 	transition_started.emit(id)
@@ -214,7 +231,7 @@ func _transition_to_pose(id: String, target_position: Vector3, target_focus: Vec
 	_tween.set_ease(Tween.EASE_IN_OUT)
 	_tween.tween_method(
 		func(t: float) -> void:
-			_apply_pose(from_position, target_position, from_focus, target_focus, from_fov, target_fov, t),
+			_apply_pose(from_position, target_position, from_focus, target_focus, from_fov, target_fov, t, id != "översikt", id == "översikt"),
 		0.0,
 		1.0,
 		maxf(0.01, duration),
@@ -225,16 +242,20 @@ func _transition_to_pose(id: String, target_position: Vector3, target_focus: Vec
 	is_transitioning = false
 	current_preset_id = id
 	current_focus = target_focus
-	global_position = _constrain_position(target_focus, target_position)
+	global_position = target_position if id == "översikt" else _constrain_position(target_focus, target_position)
 	look_at(target_focus, Vector3.UP)
+	_set_camera_state("follow" if id == "robot-follow" else ("overview" if id == "översikt" else "preset"), "transition complete: " + id)
 	var elapsed_ms := float(Time.get_ticks_usec() - _transition_started_usec) / 1000.0
 	transition_finished.emit(id, elapsed_ms, _transition_max_frame_ms)
 	return true
 
 
-func _apply_pose(from_position: Vector3, target_position: Vector3, from_focus: Vector3, target_focus: Vector3, from_fov: float, target_fov: float, t: float) -> void:
+func _apply_pose(from_position: Vector3, target_position: Vector3, from_focus: Vector3, target_focus: Vector3, from_fov: float, target_fov: float, t: float, constrain_to_world: bool, arc_to_overview: bool) -> void:
 	current_focus = from_focus.lerp(target_focus, t)
-	global_position = _constrain_position(current_focus, from_position.lerp(target_position, t))
+	var interpolated_position := from_position.lerp(target_position, t)
+	if arc_to_overview:
+		interpolated_position.y += 14.0 * sin(PI * t)
+	global_position = _constrain_position(current_focus, interpolated_position) if constrain_to_world else interpolated_position
 	fov = lerpf(from_fov, target_fov, t)
 	look_at(current_focus, Vector3.UP)
 
@@ -302,6 +323,16 @@ func _clear_follow_state(emit_signal := false) -> void:
 		follow_state_changed.emit(false, "")
 
 
+func _set_camera_state(next_state: String, reason: String) -> void:
+	var previous_state := camera_state
+	if previous_state == next_state and _last_state_reason == reason:
+		return
+	camera_state = next_state
+	_last_state_reason = reason
+	if OS.is_debug_build():
+		print("[CameraState] from=%s to=%s reason=%s frame=%d position=%s focus=%s" % [previous_state, next_state, reason, Engine.get_process_frames(), global_position, current_focus])
+
+
 func _constrain_position(focus: Vector3, desired: Vector3) -> Vector3:
 	var result := desired
 	if get_world_3d() != null:
@@ -316,15 +347,17 @@ func _constrain_position(focus: Vector3, desired: Vector3) -> Vector3:
 
 func _process(delta: float) -> void:
 	_last_frame_ms = delta * 1000.0
-	if is_transitioning:
+	if _last_frame_ms > 33.0 and OS.is_debug_build():
+		print("[FrameSpike] frame=%d delta_ms=%.2f state=%s preset=%s transition=%s transition_target=%s follow=%s target=%s reason=%s position=%s focus=%s" % [Engine.get_process_frames(), _last_frame_ms, camera_state, current_preset_id, is_transitioning, _transition_target_id, follow_active, followed_robot_id, _last_state_reason, global_position, current_focus])
+	if camera_state == "transition" or is_transitioning:
 		_transition_max_frame_ms = maxf(_transition_max_frame_ms, _last_frame_ms)
 		return
-	if not follow_active or current_preset_id != "robot-follow":
+	if camera_state != "follow" or not follow_active or current_preset_id != "robot-follow":
 		return
 	if not is_instance_valid(_follow_target):
 		push_warning("Follow target disappeared; returning camera to overview")
 		_clear_follow_state(true)
-		return_to_overview()
+		return_to_overview("follow target disappeared")
 		return
 	var target_focus := _follow_target.global_position + Vector3(0.0, _follow_focus_height, 0.0)
 	var desired_position := _follow_position_for(target_focus)

@@ -40,26 +40,63 @@
     {"id": "ArchiveDeskNorth", "target": "arkiv-skrivbord", "position": [8.0, 0.82, -2.8], "color": "96785b"},
     {"id": "ArchiveDeskSouth", "target": "arkiv-skrivbord-soder", "position": [8.0, 0.82, 2.8], "color": "96785b"}
   ],
+  "navigation": {
+    "rooms": [
+      {
+        "id": "workshop",
+        "nodes": [
+          {"id": "w_north_desk", "position": [-8.0, 0.0, -1.35]},
+          {"id": "w_north_inner", "position": [-4.5, 0.0, -1.35]},
+          {"id": "w_north_gate", "position": [-1.5, 0.0, -1.35]},
+          {"id": "w_south_gate", "position": [-1.5, 0.0, 1.35]},
+          {"id": "w_south_inner", "position": [-4.5, 0.0, 1.35]},
+          {"id": "w_south_desk", "position": [-8.0, 0.0, 1.35]}
+        ],
+        "edges": [["w_north_desk", "w_north_inner"], ["w_north_inner", "w_north_gate"], ["w_north_gate", "w_south_gate"], ["w_south_gate", "w_south_inner"], ["w_south_inner", "w_south_desk"]]
+      },
+      {
+        "id": "archive",
+        "nodes": [
+          {"id": "a_north_gate", "position": [1.5, 0.0, -1.35]},
+          {"id": "a_north_inner", "position": [4.5, 0.0, -1.35]},
+          {"id": "a_north_desk", "position": [8.0, 0.0, -1.35]},
+          {"id": "a_south_gate", "position": [1.5, 0.0, 1.35]},
+          {"id": "a_south_inner", "position": [4.5, 0.0, 1.35]},
+          {"id": "a_south_desk", "position": [8.0, 0.0, 1.35]}
+        ],
+        "edges": [["a_north_gate", "a_north_inner"], ["a_north_inner", "a_north_desk"], ["a_north_gate", "a_south_gate"], ["a_south_gate", "a_south_inner"], ["a_south_inner", "a_south_desk"]]
+      }
+    ],
+    "connections": [["w_north_gate", "a_north_gate"], ["w_south_gate", "a_south_gate"]],
+    "desk_arrivals": {
+      "WorkshopDeskNorth": "w_north_desk",
+      "WorkshopDeskSouth": "w_south_desk",
+      "ArchiveDeskNorth": "a_north_desk",
+      "ArchiveDeskSouth": "a_south_desk"
+    }
+  },
   "robots": [
     {
       "id": "amber",
       "name": "M-04 / WELDING",
       "body_color": "879196",
       "head_color": "d4aa68",
+      "start_desk": "WorkshopDeskNorth",
+      "destination_desk": "ArchiveDeskNorth",
       "speed": 1.1,
       "pause_seconds": 2.0,
-      "initial_delay": 0.0,
-      "path": [[-8.0, 0.0, -2.8], [-4.4, 0.0, -2.8], [-2.0, 0.0, -1.1], [2.0, 0.0, -1.1], [4.4, 0.0, -2.8], [8.0, 0.0, -2.8]]
+      "initial_delay": 0.0
     },
     {
       "id": "blue",
       "name": "R-17 / RECORDS",
       "body_color": "667f93",
       "head_color": "b06e56",
+      "start_desk": "WorkshopDeskSouth",
+      "destination_desk": "ArchiveDeskSouth",
       "speed": 1.0,
       "pause_seconds": 2.4,
-      "initial_delay": 5.0,
-      "path": [[-8.0, 0.0, 2.8], [-4.4, 0.0, 2.8], [-2.0, 0.0, 1.1], [2.0, 0.0, 1.1], [4.4, 0.0, 2.8], [8.0, 0.0, 2.8]]
+      "initial_delay": 5.0
     }
   ]
 }

@@ -24,6 +24,11 @@ var _layout: Dictionary = {}
 var _robots: Array[Dictionary] = []
 var _robot_nodes: Dictionary = {}
 var _robot_names: Dictionary = {}
+var _waypoint_positions: Dictionary = {}
+var _waypoint_neighbors: Dictionary = {}
+var _desk_arrivals: Dictionary = {}
+var _geometry_instances: Array[GeometryInstance3D] = []
+var _first_visible_instance_ids: Dictionary = {}
 var _form_canvas: CanvasLayer
 var _form_panel: PanelContainer
 var _form_title: Label
@@ -51,6 +56,7 @@ func _ready() -> void:
 	camera = CAMERA_SCRIPT.new()
 	camera.name = "CameraDirector"
 	add_child(camera)
+	_cache_geometry_instances()
 	if not camera.load_presets():
 		return
 	if not camera.activate_initial("översikt"):
@@ -71,6 +77,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	for i in range(_robots.size()):
 		_advance_robot(i, delta)
+	if OS.is_debug_build():
+		var newly_visible := _newly_visible_geometry()
+		if delta * 1000.0 > 33.0:
+			print("[FrameSpikeScene] frame=%d delta_ms=%.2f camera_state=%s preset=%s transition=%s follow=%s target=%s new_on_screen=%s" % [Engine.get_process_frames(), delta * 1000.0, camera.camera_state if is_instance_valid(camera) else "uninitialized", camera.current_preset_id if is_instance_valid(camera) else "", camera.is_transitioning if is_instance_valid(camera) else false, camera.follow_active if is_instance_valid(camera) else false, camera.followed_robot_id if is_instance_valid(camera) else "", newly_visible])
 
 
 func _input(event: InputEvent) -> void:
@@ -147,7 +157,7 @@ func _handle_screen_drag(event: InputEventScreenDrag) -> void:
 	if _touch_positions.size() == 1:
 		if event.position.distance_to(_touch_start) > DRAG_TAP_LIMIT:
 			_touch_moved = true
-		camera.orbit_by(event.relative)
+			camera.orbit_by(event.relative)
 	elif _touch_positions.size() == 2:
 		_multi_touch = true
 		_touch_moved = true
@@ -172,6 +182,49 @@ func _camera_allows_world_taps() -> bool:
 	return camera.current_preset_id == "översikt" or (camera.follow_active and camera.current_preset_id == "robot-follow")
 
 
+func _cache_geometry_instances() -> void:
+	_geometry_instances.clear()
+	for node in find_children("*", "GeometryInstance3D", true, false):
+		if node is GeometryInstance3D:
+			_geometry_instances.append(node as GeometryInstance3D)
+
+
+func _newly_visible_geometry() -> Array[String]:
+	var newly_visible: Array[String] = []
+	if not is_instance_valid(camera):
+		return newly_visible
+	var rect := get_viewport().get_visible_rect().grow(48.0)
+	for instance in _geometry_instances:
+		if not is_instance_valid(instance) or not instance.is_visible_in_tree():
+			continue
+		var center := instance.global_transform.origin
+		if camera.is_position_behind(center):
+			continue
+		if not rect.has_point(camera.unproject_position(center)):
+			continue
+		var instance_id := instance.get_instance_id()
+		if _first_visible_instance_ids.has(instance_id):
+			continue
+		_first_visible_instance_ids[instance_id] = true
+		var material_name := _geometry_material_name(instance)
+		var event := "%s material=%s" % [String(instance.get_path()), material_name]
+		newly_visible.append(event)
+		if OS.is_debug_build():
+			print("[SceneFirstVisible] frame=%d node=%s material=%s" % [Engine.get_process_frames(), instance.get_path(), material_name])
+	return newly_visible
+
+
+func _geometry_material_name(instance: GeometryInstance3D) -> String:
+	var material: Material = instance.material_override
+	if material == null and instance is MeshInstance3D:
+		var mesh_instance := instance as MeshInstance3D
+		if mesh_instance.mesh != null and mesh_instance.mesh.get_surface_count() > 0:
+			material = mesh_instance.mesh.surface_get_material(0)
+	if material == null:
+		return "none"
+	return material.resource_path if not material.resource_path.is_empty() else "%s#%d" % [material.get_class(), material.get_instance_id()]
+
+
 func _pick_interactable(screen_position: Vector2, warn_on_miss := false) -> void:
 	var from := camera.project_ray_origin(screen_position)
 	var to := from + camera.project_ray_normal(screen_position) * 80.0
@@ -181,7 +234,9 @@ func _pick_interactable(screen_position: Vector2, warn_on_miss := false) -> void
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	if hit.is_empty():
 		if camera.follow_active and camera.current_preset_id == "robot-follow":
-			camera.return_to_overview()
+			if OS.is_debug_build():
+				print("[WorldTap] frame=%d raycast=empty action=overview position=%s" % [Engine.get_process_frames(), screen_position])
+			camera.return_to_overview("empty floor tap")
 			return
 		if warn_on_miss and OS.is_debug_build():
 			var consumer := _find_gui_consumer(get_tree().root, screen_position)
@@ -192,6 +247,8 @@ func _pick_interactable(screen_position: Vector2, warn_on_miss := false) -> void
 	if not collider is CollisionObject3D or not collider.has_meta("focus_id"):
 		return
 	var focus_id := String(collider.get_meta("focus_id"))
+	if OS.is_debug_build():
+		print("[WorldTap] frame=%d collider=%s focus_id=%s focus_type=%s" % [Engine.get_process_frames(), collider.get_path(), focus_id, String(collider.get_meta("focus_type", "function"))])
 	if String(collider.get_meta("focus_type", "function")) == "robot":
 		_focus_robot(focus_id)
 	else:
@@ -261,8 +318,8 @@ func _load_world_layout() -> bool:
 		push_error("World layout missing: " + WORLD_LAYOUT_PATH)
 		return false
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(WORLD_LAYOUT_PATH))
-	if not parsed is Dictionary or not parsed.has("rooms") or not parsed.has("walls") or not parsed.has("robots"):
-		push_error("World layout is missing rooms, walls or robots: " + WORLD_LAYOUT_PATH)
+	if not parsed is Dictionary or not parsed.has("rooms") or not parsed.has("walls") or not parsed.has("robots") or not parsed.has("navigation"):
+		push_error("World layout is missing rooms, walls, navigation or robots: " + WORLD_LAYOUT_PATH)
 		return false
 	_layout = parsed
 	return true
@@ -300,8 +357,95 @@ func _create_world() -> void:
 	_create_door(_layout["door"])
 	for desk_value in _layout["desks"]:
 		_create_desk(desk_value)
+	_build_waypoint_graph(_layout["navigation"])
 	for robot_value in _layout["robots"]:
 		_create_robot(robot_value)
+	_draw_waypoint_graph()
+
+
+func _build_waypoint_graph(config: Dictionary) -> void:
+	_waypoint_positions.clear()
+	_waypoint_neighbors.clear()
+	_desk_arrivals = config.get("desk_arrivals", {})
+	for room_value in config.get("rooms", []):
+		var room: Dictionary = room_value
+		for node_value in room.get("nodes", []):
+			var waypoint: Dictionary = node_value
+			var waypoint_id := String(waypoint["id"])
+			_waypoint_positions[waypoint_id] = _vec3(waypoint["position"])
+			_waypoint_neighbors[waypoint_id] = []
+		for edge in room.get("edges", []):
+			_add_waypoint_edge(String(edge[0]), String(edge[1]))
+	for edge in config.get("connections", []):
+		_add_waypoint_edge(String(edge[0]), String(edge[1]))
+
+
+func _add_waypoint_edge(from_id: String, to_id: String) -> void:
+	if not _waypoint_neighbors.has(from_id) or not _waypoint_neighbors.has(to_id):
+		push_error("Waypoint edge references unknown node: %s -> %s" % [from_id, to_id])
+		return
+	var from_neighbors: Array = _waypoint_neighbors[from_id]
+	var to_neighbors: Array = _waypoint_neighbors[to_id]
+	if not from_neighbors.has(to_id):
+		from_neighbors.append(to_id)
+	if not to_neighbors.has(from_id):
+		to_neighbors.append(from_id)
+
+
+func _shortest_waypoint_path(start_id: String, destination_id: String) -> Array[String]:
+	var route: Array[String] = []
+	if not _waypoint_positions.has(start_id) or not _waypoint_positions.has(destination_id):
+		push_error("Unknown waypoint route endpoint: %s -> %s" % [start_id, destination_id])
+		return route
+	var queue: Array[String] = [start_id]
+	var previous: Dictionary = {start_id: ""}
+	while not queue.is_empty():
+		var current_id: String = queue.pop_front()
+		if current_id == destination_id:
+			break
+		for neighbor_value in _waypoint_neighbors[current_id]:
+			var neighbor_id := String(neighbor_value)
+			if previous.has(neighbor_id):
+				continue
+			previous[neighbor_id] = current_id
+			queue.append(neighbor_id)
+	if not previous.has(destination_id):
+		push_error("No waypoint route from %s to %s" % [start_id, destination_id])
+		return route
+	var current := destination_id
+	while not current.is_empty():
+		route.push_front(current)
+		current = String(previous[current])
+	return route
+
+
+func _draw_waypoint_graph() -> void:
+	if not OS.is_debug_build():
+		return
+	var config: Dictionary = _layout["navigation"]
+	var mesh := ImmediateMesh.new()
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(0.35, 0.94, 0.68, 0.88)
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
+	for room_value in config.get("rooms", []):
+		for edge in room_value.get("edges", []):
+			_add_waypoint_line(mesh, String(edge[0]), String(edge[1]))
+	for edge in config.get("connections", []):
+		_add_waypoint_line(mesh, String(edge[0]), String(edge[1]))
+	mesh.surface_end()
+	var lines := MeshInstance3D.new()
+	lines.name = "DebugWaypointGraph"
+	lines.mesh = mesh
+	add_child(lines)
+
+
+func _add_waypoint_line(mesh: ImmediateMesh, from_id: String, to_id: String) -> void:
+	if not _waypoint_positions.has(from_id) or not _waypoint_positions.has(to_id):
+		return
+	mesh.surface_add_vertex(_waypoint_positions[from_id] + Vector3.UP * 0.08)
+	mesh.surface_add_vertex(_waypoint_positions[to_id] + Vector3.UP * 0.08)
 
 
 func _add_room_sign(text_value: String, position: Vector3, size: Vector3) -> void:
@@ -411,13 +555,20 @@ func _add_interactable(id: String, focus_id: String, position: Vector3, size: Ve
 
 func _create_robot(config: Dictionary) -> void:
 	var robot_id := String(config["id"])
-	var path: Array = config["path"]
-	if path.size() < 3:
-		push_error("Robot path needs at least three waypoints: " + robot_id)
+	var start_desk := String(config["start_desk"])
+	var destination_desk := String(config["destination_desk"])
+	var start_node := String(_desk_arrivals.get(start_desk, ""))
+	var destination_node := String(_desk_arrivals.get(destination_desk, ""))
+	var route_ids := _shortest_waypoint_path(start_node, destination_node)
+	var path: Array[Vector3] = []
+	for waypoint_id in route_ids:
+		path.append(_waypoint_positions[waypoint_id])
+	if path.size() < 2:
+		push_error("Robot route needs at least two graph nodes: " + robot_id)
 		return
 	var root := Node3D.new()
 	root.name = "Robot_" + robot_id
-	root.position = _vec3(path[0])
+	root.position = path[0]
 	add_child(root)
 	_robot_nodes[robot_id] = root
 	_robot_names[robot_id] = String(config["name"])
@@ -477,13 +628,15 @@ func _create_robot(config: Dictionary) -> void:
 		"pause_seconds": float(config["pause_seconds"]),
 		"wait": float(config["initial_delay"]),
 		"phase": 0.0,
+		"start_desk": start_desk,
+		"destination_desk": destination_desk,
 	})
 
 
 func _advance_robot(index: int, delta: float) -> void:
 	var robot: Dictionary = _robots[index]
 	var root: Node3D = robot["root"]
-	var path: Array = robot["path"]
+	var path: Array[Vector3] = robot["path"]
 	var phase := float(robot["phase"]) + delta * float(robot["speed"]) * 5.2
 	robot["phase"] = phase
 	var wait := maxf(0.0, float(robot["wait"]) - delta)
@@ -494,7 +647,7 @@ func _advance_robot(index: int, delta: float) -> void:
 		var waypoint := int(robot["waypoint"])
 		var direction := int(robot["direction"])
 		var target_index := waypoint + direction
-		var target := _vec3(path[target_index])
+		var target: Vector3 = path[target_index]
 		var distance := root.position.distance_to(target)
 		if distance <= float(robot["speed"]) * delta + 0.025:
 			root.position = target
@@ -599,35 +752,52 @@ func _create_follow_badge() -> void:
 	safe.add_child(frame)
 	_follow_badge = PanelContainer.new()
 	_follow_badge.name = "FollowNameplate"
-	_follow_badge.anchor_left = 0.5
-	_follow_badge.anchor_right = 0.5
+	_follow_badge.anchor_left = 1.0
+	_follow_badge.anchor_right = 1.0
 	_follow_badge.anchor_top = 0.0
 	_follow_badge.anchor_bottom = 0.0
-	_follow_badge.offset_left = -140.0
-	_follow_badge.offset_right = 140.0
-	_follow_badge.offset_top = 8.0
-	_follow_badge.offset_bottom = 50.0
+	_follow_badge.offset_left = -270.0
+	_follow_badge.offset_right = -8.0
+	_follow_badge.offset_top = 160.0
+	_follow_badge.offset_bottom = 208.0
 	_follow_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_follow_badge.visible = false
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.88, 0.82, 0.69, 0.94)
-	style.border_color = Color("596168")
-	style.set_border_width_all(1)
+	style.bg_color = Color(0.055, 0.085, 0.095, 0.96)
+	style.border_color = Color("d4aa68")
+	style.set_border_width_all(2)
 	style.set_corner_radius_all(3)
 	style.content_margin_left = 10
 	style.content_margin_right = 10
-	style.content_margin_top = 5
-	style.content_margin_bottom = 5
+	style.content_margin_top = 3
+	style.content_margin_bottom = 3
 	_follow_badge.add_theme_stylebox_override("panel", style)
 	frame.add_child(_follow_badge)
+	var badge_row := HBoxContainer.new()
+	badge_row.add_theme_constant_override("separation", 8)
+	badge_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_follow_badge.add_child(badge_row)
 	_follow_badge_label = Label.new()
 	_follow_badge_label.name = "FollowedRobotName"
-	_follow_badge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_follow_badge_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_follow_badge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_follow_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_follow_badge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_follow_badge_label.add_theme_color_override("font_color", Color("252c30"))
+	_follow_badge_label.add_theme_color_override("font_color", Color("fff3d3"))
 	_follow_badge_label.add_theme_font_size_override("font_size", 13)
-	_follow_badge.add_child(_follow_badge_label)
+	badge_row.add_child(_follow_badge_label)
+	var overview_button := Button.new()
+	overview_button.name = "OverviewButton"
+	overview_button.text = "OVERVIEW"
+	overview_button.custom_minimum_size = Vector2(92.0, 36.0)
+	overview_button.add_theme_font_size_override("font_size", 11)
+	overview_button.pressed.connect(_return_to_overview_button)
+	badge_row.add_child(overview_button)
+
+
+func _return_to_overview_button() -> void:
+	if is_instance_valid(camera) and not camera.is_transitioning:
+		camera.return_to_overview("overview button")
 
 
 func _on_follow_state_changed(active: bool, robot_id: String) -> void:
