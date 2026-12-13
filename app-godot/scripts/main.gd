@@ -1,0 +1,397 @@
+extends Node3D
+
+const CAMERA_SCRIPT := preload("res://scripts/camera_director.gd")
+const METRICS_SCRIPT := preload("res://scripts/performance_overlay.gd")
+const SAFE_AREA_SCRIPT := preload("res://scripts/safe_area.gd")
+const INTERACTABLE_MASK := 2
+const DRAG_TAP_LIMIT := 9.0
+
+var camera: CameraDirector
+var metrics: CanvasLayer
+var _touch_positions: Dictionary = {}
+var _touch_start := Vector2.ZERO
+var _touch_moved := false
+var _multi_touch := false
+var _pinch_start_distance := 0.0
+var _pinch_start_camera_distance := 0.0
+var _robot: Node3D
+var _robot_phase := 0.0
+var _form_canvas: CanvasLayer
+var _form_panel: PanelContainer
+var _form_title: Label
+var _form_line: LineEdit
+var _form_close: Button
+var _form_active := false
+var _form_closing := false
+var _camera_snapshot: Dictionary = {}
+var _focused_object := ""
+var _build_stamp := "B? · unstamped"
+var _start_usec := 0
+
+
+func _init() -> void:
+	_start_usec = Time.get_ticks_usec()
+
+
+func _ready() -> void:
+	_create_world()
+	camera = CAMERA_SCRIPT.new()
+	camera.name = "CameraDirector"
+	add_child(camera)
+	if not camera.load_presets():
+		return
+	if not camera.activate_initial("översikt"):
+		return
+	camera.transition_started.connect(_on_camera_transition_started)
+	camera.transition_finished.connect(_on_camera_transition_finished)
+	_create_form_ui()
+	_load_build_stamp()
+	metrics = METRICS_SCRIPT.new()
+	add_child(metrics)
+	await get_tree().process_frame
+	if is_instance_valid(metrics):
+		metrics.set_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
+
+
+func _process(delta: float) -> void:
+	_robot_phase += delta * 0.7
+	if is_instance_valid(_robot):
+		_robot.position.x = sin(_robot_phase) * 1.65
+		_robot.rotation.y = 0.0 if cos(_robot_phase) >= 0.0 else PI
+		_robot.position.y = absf(sin(_robot_phase * 2.0)) * 0.035
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _form_active or _form_closing or camera == null or camera.is_transitioning:
+		return
+	if event is InputEventScreenTouch:
+		_handle_screen_touch(event)
+	elif event is InputEventScreenDrag:
+		_handle_screen_drag(event)
+	elif event is InputEventMouseButton:
+		_handle_mouse_button(event)
+	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		camera.orbit_by(event.relative)
+
+
+func _handle_screen_touch(event: InputEventScreenTouch) -> void:
+	if event.pressed:
+		_touch_positions[event.index] = event.position
+		if _touch_positions.size() == 1:
+			_touch_start = event.position
+			_touch_moved = false
+		elif _touch_positions.size() == 2:
+			_multi_touch = true
+			var points: Array = _touch_positions.values()
+			_pinch_start_distance = (points[0] as Vector2).distance_to(points[1] as Vector2)
+			_pinch_start_camera_distance = camera.global_position.distance_to(camera.current_focus)
+		get_viewport().set_input_as_handled()
+		return
+	var was_single_tap := _touch_positions.size() == 1 and not _touch_moved and not _multi_touch
+	_touch_positions.erase(event.index)
+	if _touch_positions.is_empty():
+		if was_single_tap:
+			_pick_interactable(event.position)
+		_multi_touch = false
+		_pinch_start_distance = 0.0
+	get_viewport().set_input_as_handled()
+
+
+func _handle_screen_drag(event: InputEventScreenDrag) -> void:
+	if not _touch_positions.has(event.index):
+		return
+	_touch_positions[event.index] = event.position
+	if _touch_positions.size() == 1:
+		if event.position.distance_to(_touch_start) > DRAG_TAP_LIMIT:
+			_touch_moved = true
+		camera.orbit_by(event.relative)
+	elif _touch_positions.size() == 2:
+		_multi_touch = true
+		_touch_moved = true
+		var points: Array = _touch_positions.values()
+		var distance := (points[0] as Vector2).distance_to(points[1] as Vector2)
+		if distance > 1.0 and _pinch_start_distance > 1.0:
+			camera.zoom_overview_to(_pinch_start_camera_distance * _pinch_start_distance / distance)
+	get_viewport().set_input_as_handled()
+
+
+func _handle_mouse_button(event: InputEventMouseButton) -> void:
+	if event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		_pick_interactable(event.position)
+	elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+		camera.zoom_overview_to(camera.global_position.distance_to(camera.current_focus) * 0.92)
+	elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+		camera.zoom_overview_to(camera.global_position.distance_to(camera.current_focus) * 1.08)
+	get_viewport().set_input_as_handled()
+
+
+func _pick_interactable(screen_position: Vector2) -> void:
+	var from := camera.project_ray_origin(screen_position)
+	var to := from + camera.project_ray_normal(screen_position) * 80.0
+	var query := PhysicsRayQueryParameters3D.create(from, to, INTERACTABLE_MASK)
+	query.collide_with_areas = true
+	query.collide_with_bodies = false
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return
+	var collider: Object = hit.get("collider")
+	if collider is CollisionObject3D and collider.has_meta("focus_id"):
+		_open_function(String(collider.get_meta("focus_id")))
+
+
+func _open_function(id: String) -> void:
+	if _form_active or _form_closing or not camera.presets.has(id):
+		push_error("No camera preset/function registered for interactable: " + id)
+		return
+	_camera_snapshot = camera.capture_state()
+	_focused_object = id
+	camera.gestures_enabled = false
+	if not await camera.transition_to(id):
+		push_error("Camera failed to reach focus preset: " + id)
+		return
+	_form_title.text = "FORM — " + id.to_upper()
+	_form_line.text = ""
+	_form_active = true
+	_form_panel.visible = true
+	_form_panel.modulate.a = 0.0
+	var tween := create_tween()
+	tween.tween_property(_form_panel, "modulate:a", 1.0, 0.20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	await tween.finished
+
+
+func _close_function() -> void:
+	if not _form_active or _form_closing:
+		return
+	_form_closing = true
+	var tween := create_tween()
+	tween.tween_property(_form_panel, "modulate:a", 0.0, 0.18).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	await tween.finished
+	_form_panel.visible = false
+	_form_active = false
+	_form_closing = false
+	if not await camera.restore_state(_camera_snapshot):
+		push_error("Camera restore failed after closing function: " + _focused_object)
+	_camera_snapshot.clear()
+	_focused_object = ""
+
+
+func _create_world() -> void:
+	var environment := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("56616a")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("b8aa91")
+	env.ambient_light_energy = 0.52
+	environment.environment = env
+	add_child(environment)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-48.0, -22.0, 0.0)
+	sun.light_energy = 1.1
+	add_child(sun)
+	_add_box("Floor", Vector3(12.0, 0.20, 12.0), Vector3(0.0, -0.10, 0.0), Color("a79a83"), true)
+	# Back wall deliberately leaves a door opening in the middle.
+	_add_box("BackWallLeft", Vector3(4.0, 3.0, 0.24), Vector3(-4.0, 1.5, -6.0), Color("687078"), true)
+	_add_box("BackWallRight", Vector3(4.0, 3.0, 0.24), Vector3(4.0, 1.5, -6.0), Color("687078"), true)
+	_add_box("BackWallLintel", Vector3(4.0, 0.72, 0.24), Vector3(0.0, 2.64, -6.0), Color("687078"), true)
+	_add_box("LeftWall", Vector3(0.24, 3.0, 12.0), Vector3(-6.0, 1.5, 0.0), Color("788078"), true)
+	_add_box("RightWall", Vector3(0.24, 3.0, 12.0), Vector3(6.0, 1.5, 0.0), Color("788078"), true)
+	_add_box("Door", Vector3(1.55, 2.28, 0.14), Vector3(0.0, 1.14, -5.80), Color("86563f"), false)
+	_add_interactable("DoorTarget", "dörr", Vector3(0.0, 1.16, -5.76), Vector3(1.75, 2.35, 0.46))
+	# Provisional desk: blocky steel legs and a warm, flat work surface.
+	_add_box("DeskTop", Vector3(2.4, 0.14, 1.0), Vector3(2.0, 0.82, -2.65), Color("8e7358"), true)
+	_add_box("DeskLeftLeg", Vector3(0.14, 0.78, 0.14), Vector3(1.05, 0.39, -2.65), Color("40484d"), true)
+	_add_box("DeskRightLeg", Vector3(0.14, 0.78, 0.14), Vector3(2.95, 0.39, -2.65), Color("40484d"), true)
+	_add_interactable("DeskTarget", "skrivbord", Vector3(2.0, 0.88, -2.65), Vector3(2.55, 1.45, 1.2))
+	_create_robot()
+
+
+func _add_box(id: String, size: Vector3, position: Vector3, color: Color, solid: bool) -> void:
+	var parent: Node3D = self
+	if solid:
+		var body := StaticBody3D.new()
+		body.name = id
+		body.collision_layer = 1
+		body.collision_mask = 0
+		var shape := CollisionShape3D.new()
+		var box_shape := BoxShape3D.new()
+		box_shape.size = size
+		shape.shape = box_shape
+		shape.position = position
+		body.add_child(shape)
+		add_child(body)
+		parent = body
+	var mesh_instance := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mesh_instance.mesh = mesh
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = 0.92
+	mesh_instance.material_override = material
+	mesh_instance.position = position if solid else Vector3.ZERO
+	if not solid:
+		var visual := Node3D.new()
+		visual.name = id
+		visual.position = position
+		add_child(visual)
+		parent = visual
+	parent.add_child(mesh_instance)
+	if not solid and id == "Door":
+		var line := MeshInstance3D.new()
+		var knob := SphereMesh.new()
+		knob.radius = 0.07
+		knob.height = 0.14
+		line.mesh = knob
+		var brass := StandardMaterial3D.new()
+		brass.albedo_color = Color("d0a54b")
+		line.material_override = brass
+		line.position = Vector3(0.55, 0.0, -0.09)
+		parent.add_child(line)
+
+
+func _add_interactable(id: String, focus_id: String, position: Vector3, size: Vector3) -> void:
+	var area := Area3D.new()
+	area.name = id
+	area.collision_layer = INTERACTABLE_MASK
+	area.collision_mask = 0
+	area.set_meta("focus_id", focus_id)
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	area.add_child(shape)
+	area.position = position
+	add_child(area)
+
+
+func _create_robot() -> void:
+	_robot = Node3D.new()
+	_robot.name = "ProvisionalRobot"
+	_robot.position = Vector3(-1.5, 0.0, 0.35)
+	add_child(_robot)
+	var body := MeshInstance3D.new()
+	var capsule := CapsuleMesh.new()
+	capsule.radius = 0.30
+	capsule.height = 1.16
+	body.mesh = capsule
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color("879196")
+	steel.metallic = 0.25
+	steel.roughness = 0.68
+	body.material_override = steel
+	body.position.y = 0.63
+	_robot.add_child(body)
+	var head := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.245
+	sphere.height = 0.49
+	head.mesh = sphere
+	var face := StandardMaterial3D.new()
+	face.albedo_color = Color("c4a36f")
+	face.roughness = 0.75
+	head.material_override = face
+	head.position.y = 1.35
+	_robot.add_child(head)
+	var eye := MeshInstance3D.new()
+	var eye_mesh := BoxMesh.new()
+	eye_mesh.size = Vector3(0.18, 0.055, 0.035)
+	eye.mesh = eye_mesh
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color("253139")
+	eye.material_override = dark
+	eye.position = Vector3(0.0, 1.36, -0.232)
+	_robot.add_child(eye)
+
+
+func _create_form_ui() -> void:
+	_form_canvas = CanvasLayer.new()
+	_form_canvas.name = "FunctionFormLayer"
+	_form_canvas.layer = 10
+	add_child(_form_canvas)
+	var safe = SAFE_AREA_SCRIPT.new()
+	safe.name = "SafeArea"
+	_form_canvas.add_child(safe)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	safe.add_child(center)
+	_form_panel = PanelContainer.new()
+	_form_panel.custom_minimum_size = Vector2(310.0, 210.0)
+	_form_panel.visible = false
+	_form_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color("e4d7bd")
+	panel_style.border_color = Color("596168")
+	panel_style.set_border_width_all(2)
+	panel_style.set_corner_radius_all(3)
+	panel_style.content_margin_left = 18
+	panel_style.content_margin_right = 18
+	panel_style.content_margin_top = 14
+	panel_style.content_margin_bottom = 14
+	_form_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_form_panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	_form_panel.add_child(column)
+	_form_title = Label.new()
+	_form_title.text = "FORM"
+	_form_title.add_theme_color_override("font_color", Color("252c30"))
+	_form_title.add_theme_font_size_override("font_size", 22)
+	column.add_child(_form_title)
+	var field_label := Label.new()
+	field_label.text = "NOTE / DIRECTIVE"
+	field_label.add_theme_color_override("font_color", Color("454c4e"))
+	field_label.add_theme_font_size_override("font_size", 13)
+	column.add_child(field_label)
+	_form_line = LineEdit.new()
+	_form_line.placeholder_text = "Enter a short note"
+	_form_line.custom_minimum_size.y = 46
+	_form_line.add_theme_color_override("font_color", Color("202629"))
+	column.add_child(_form_line)
+	var footer := HBoxContainer.new()
+	footer.alignment = BoxContainer.ALIGNMENT_END
+	column.add_child(footer)
+	_form_close = Button.new()
+	_form_close.text = "Stäng"
+	_form_close.custom_minimum_size = Vector2(104.0, 46.0)
+	_form_close.pressed.connect(_close_function)
+	footer.add_child(_form_close)
+	var stamp := Label.new()
+	stamp.name = "BuildStamp"
+	stamp.add_theme_color_override("font_color", Color("586168"))
+	stamp.add_theme_font_size_override("font_size", 11)
+	column.add_child(stamp)
+	_build_stamp_label = stamp
+
+
+var _build_stamp_label: Label
+
+
+func _load_build_stamp() -> void:
+	if not FileAccess.file_exists("res://build_stamp.json"):
+		if OS.has_feature("editor"):
+			_build_stamp = "EDITOR · unstamped"
+			if is_instance_valid(_build_stamp_label):
+				_build_stamp_label.text = "BUILD " + _build_stamp
+			return
+		push_error("Build stamp missing in exported app. Build with app-godot/tool/device-install.sh")
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://build_stamp.json"))
+	if not parsed is Dictionary or not parsed.has("stamp"):
+		push_error("Build stamp JSON is malformed")
+		return
+	_build_stamp = String(parsed["stamp"])
+	if is_instance_valid(_build_stamp_label):
+		_build_stamp_label.text = "BUILD " + _build_stamp
+
+
+func _on_camera_transition_started(_target_id: String) -> void:
+	if is_instance_valid(metrics):
+		metrics.set_mode("transition")
+
+
+func _on_camera_transition_finished(_target_id: String, _elapsed_ms: float, max_frame_ms: float) -> void:
+	if is_instance_valid(metrics):
+		metrics.record_transition_max(max_frame_ms)
+		metrics.set_mode("overview")

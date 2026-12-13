@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "default": "översikt",
+  "presets": {
+    "översikt": {
+      "position": [0.0, 6.0, 11.0],
+      "focus": [0.0, 1.0, 0.0],
+      "fov": 58.0,
+      "transition_time": 0.45,
+      "easing": "cubic_in_out"
+    },
+    "dörr": {
+      "position": [0.0, 2.8, -2.0],
+      "focus": [0.0, 1.2, -5.55],
+      "fov": 48.0,
+      "transition_time": 0.55,
+      "easing": "cubic_in_out"
+    },
+    "skrivbord": {
+      "position": [3.7, 3.0, 0.8],
+      "focus": [2.0, 0.82, -2.65],
+      "fov": 46.0,
+      "transition_time": 0.55,
+      "easing": "sine_in_out"
+    }
+  }
+}

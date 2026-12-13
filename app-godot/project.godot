@@ -1,0 +1,32 @@
+; Werkz camera-navigation spike. Keep this project isolated from app/ (Flutter).
+config_version=5
+
+[application]
+
+config/name="Werkz Camera Spike"
+config/version="0.1.0-s1"
+config/icon="res://assets/spike_icon.svg"
+run/main_scene="res://scenes/main.tscn"
+
+[display]
+
+window/size/viewport_width=390
+window/size/viewport_height=844
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=1
+
+[input_devices]
+
+pointing/emulate_touch_from_mouse=true
+
+[physics]
+
+common/physics_ticks_per_second=60
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=1
+textures/vram_compression/import_etc2_astc=true
