@@ -12,6 +12,8 @@ var _transition_max_ms := 0.0
 var _engine_first_frame_ms := -1.0
 var _refresh := 0.0
 var _label: Label
+var _follow_active := false
+var _followed_robot_id := ""
 
 
 func _ready() -> void:
@@ -34,7 +36,7 @@ func _ready() -> void:
 	panel.offset_left = 8
 	panel.offset_right = 278
 	panel.offset_top = 8
-	panel.offset_bottom = 124
+	panel.offset_bottom = 150
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frame.add_child(panel)
 	var style := StyleBoxFlat.new()
@@ -64,6 +66,11 @@ func record_transition_max(value: float) -> void:
 	_transition_max_ms = maxf(_transition_max_ms, value)
 
 
+func set_follow_state(active: bool, robot_id: String) -> void:
+	_follow_active = active
+	_followed_robot_id = robot_id
+
+
 func _process(delta: float) -> void:
 	if not OS.is_debug_build() or _label == null:
 		return
@@ -88,8 +95,9 @@ func _process(delta: float) -> void:
 	var overview_fps := _fps_for("overview")
 	var transition_fps := _fps_for("transition")
 	var engine_first_frame := "pending" if _engine_first_frame_ms < 0.0 else "%.0f ms" % _engine_first_frame_ms
-	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ntransition max %.1f ms | engine first frame %s" % [
-		average_fps, p95, static_mib, overview_fps, transition_fps, _transition_max_ms, engine_first_frame,
+	var follow_status := "ACTIVE · " + _followed_robot_id if _follow_active else "INACTIVE"
+	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ntransition max %.1f ms | engine first frame %s\nfollow %s" % [
+		average_fps, p95, static_mib, overview_fps, transition_fps, _transition_max_ms, engine_first_frame, follow_status,
 	]
 
 

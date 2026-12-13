@@ -3,14 +3,30 @@ class_name CameraDirector
 
 signal transition_started(target_id: String)
 signal transition_finished(target_id: String, elapsed_ms: float, max_frame_ms: float)
+signal follow_state_changed(active: bool, robot_id: String)
 
 const COLLISION_WORLD := 1
+const ORBIT_SENSITIVITY := 0.006
 
 var presets: Dictionary = {}
 var current_preset_id := ""
 var current_focus := Vector3.ZERO
 var gestures_enabled := false
 var is_transitioning := false
+var follow_active := false
+var followed_robot_id := ""
+var _follow_target: Node3D
+var _follow_yaw := 0.0
+var _follow_pitch := 0.0
+var _follow_distance := 8.0
+var _follow_min_distance := 5.2
+var _follow_max_distance := 13.5
+var _follow_min_pitch := deg_to_rad(18.0)
+var _follow_max_pitch := deg_to_rad(68.0)
+var _follow_focus_height := 1.0
+var _follow_smooth_time := 0.32
+var _follow_position_velocity := Vector3.ZERO
+var _follow_focus_velocity := Vector3.ZERO
 var _tween: Tween
 var _transition_started_usec := 0
 var _transition_max_frame_ms := 0.0
@@ -26,7 +42,7 @@ func load_presets(path := "res://content/camera_presets.json") -> bool:
 		push_error("Camera presets must be a JSON object with a presets object: " + path)
 		return false
 	presets = parsed["presets"]
-	for required in ["översikt", "dörr", "skrivbord"]:
+	for required in ["översikt", "dörr", "skrivbord", "skrivbord-soder", "arkiv-skrivbord", "arkiv-skrivbord-soder", "robot-follow"]:
 		if not presets.has(required):
 			push_error("Missing required camera preset: " + required)
 			return false
@@ -34,6 +50,10 @@ func load_presets(path := "res://content/camera_presets.json") -> bool:
 			if not presets[required].has(key):
 				push_error("Preset %s is missing %s" % [required, key])
 				return false
+	for key in ["distance", "height", "angle_deg", "focus_height", "min_distance", "max_distance", "min_pitch_deg", "max_pitch_deg", "smooth_time"]:
+		if not presets["robot-follow"].has(key):
+			push_error("Preset robot-follow is missing %s" % key)
+			return false
 	return true
 
 
@@ -49,6 +69,8 @@ func activate_initial(id := "översikt") -> bool:
 	look_at(current_focus, Vector3.UP)
 	current = true
 	gestures_enabled = id == "översikt"
+	follow_active = false
+	_follow_target = null
 	return true
 
 
@@ -59,6 +81,12 @@ func capture_state() -> Dictionary:
 		"fov": fov,
 		"preset_id": current_preset_id,
 		"gestures_enabled": gestures_enabled,
+		"follow_active": follow_active,
+		"follow_target": _follow_target,
+		"followed_robot_id": followed_robot_id,
+		"follow_yaw": _follow_yaw,
+		"follow_pitch": _follow_pitch,
+		"follow_distance": _follow_distance,
 	}
 
 
@@ -77,10 +105,83 @@ func transition_to(id: String) -> bool:
 	)
 
 
+func follow_robot(target: Node3D, robot_id: String) -> bool:
+	if target == null or not is_instance_valid(target):
+		push_error("Cannot follow a missing robot: " + robot_id)
+		return false
+	var p: Dictionary = presets["robot-follow"]
+	if not follow_active:
+		_follow_yaw = deg_to_rad(float(p["angle_deg"]))
+		var horizontal := float(p["distance"])
+		var height := float(p["height"])
+		_follow_distance = sqrt(horizontal * horizontal + height * height)
+		_follow_pitch = atan2(height, horizontal)
+		_follow_min_distance = float(p["min_distance"])
+		_follow_max_distance = float(p["max_distance"])
+		_follow_min_pitch = deg_to_rad(float(p["min_pitch_deg"]))
+		_follow_max_pitch = deg_to_rad(float(p["max_pitch_deg"]))
+		_follow_focus_height = float(p["focus_height"])
+		_follow_smooth_time = float(p["smooth_time"])
+	var target_focus := target.global_position + Vector3(0.0, _follow_focus_height, 0.0)
+	var target_position := _follow_position_for(target_focus)
+	var ok := await _transition_to_pose(
+		"robot-follow",
+		target_position,
+		target_focus,
+		float(p["fov"]),
+		float(p["transition_time"]),
+		String(p["easing"]),
+	)
+	if not ok:
+		return false
+	_follow_target = target
+	follow_active = true
+	followed_robot_id = robot_id
+	_follow_position_velocity = Vector3.ZERO
+	_follow_focus_velocity = Vector3.ZERO
+	gestures_enabled = true
+	follow_state_changed.emit(true, robot_id)
+	return true
+
+
+func return_to_overview() -> bool:
+	var ok := await transition_to("översikt")
+	if not ok:
+		return false
+	_clear_follow_state(true)
+	gestures_enabled = true
+	return true
+
+
 func restore_state(snapshot: Dictionary) -> bool:
 	if snapshot.is_empty():
 		push_error("Cannot restore an empty camera snapshot")
 		return false
+	var target: Variant = snapshot.get("follow_target")
+	if bool(snapshot.get("follow_active", false)) and target is Node3D and is_instance_valid(target):
+		_follow_yaw = float(snapshot["follow_yaw"])
+		_follow_pitch = float(snapshot["follow_pitch"])
+		_follow_distance = float(snapshot["follow_distance"])
+		var preset: Dictionary = presets["robot-follow"]
+		var target_focus := (target as Node3D).global_position + Vector3(0.0, _follow_focus_height, 0.0)
+		var target_position := _follow_position_for(target_focus)
+		var follow_ok := await _transition_to_pose(
+			"robot-follow",
+			target_position,
+			target_focus,
+			float(preset["fov"]),
+			float(preset["transition_time"]),
+			String(preset["easing"]),
+		)
+		if follow_ok:
+			_follow_target = target
+			follow_active = true
+			followed_robot_id = String(snapshot.get("followed_robot_id", ""))
+			_follow_position_velocity = Vector3.ZERO
+			_follow_focus_velocity = Vector3.ZERO
+			gestures_enabled = true
+			follow_state_changed.emit(true, followed_robot_id)
+		return follow_ok
 	var ok := await _transition_to_pose(
 		String(snapshot.get("preset_id", "översikt")),
 		snapshot["position"],
@@ -89,7 +190,11 @@ func restore_state(snapshot: Dictionary) -> bool:
 		float(presets.get(String(snapshot.get("preset_id", "översikt")), {}).get("transition_time", 0.45)),
 		String(presets.get(String(snapshot.get("preset_id", "översikt")), {}).get("easing", "cubic_in_out")),
 	)
+	var was_following := follow_active
+	_clear_follow_state(false)
 	gestures_enabled = bool(snapshot.get("gestures_enabled", false))
+	if was_following:
+		follow_state_changed.emit(false, "")
 	return ok
 
 
@@ -135,24 +240,31 @@ func _apply_pose(from_position: Vector3, target_position: Vector3, from_focus: V
 
 
 func orbit_by(delta_pixels: Vector2) -> void:
-	if not gestures_enabled or is_transitioning or current_preset_id != "översikt":
+	if not gestures_enabled or is_transitioning:
 		return
-	var offset := global_position - current_focus
-	var radius := clampf(offset.length(), 5.2, 13.5)
-	var yaw := atan2(offset.x, offset.z) - delta_pixels.x * 0.006
-	var pitch := asin(clampf(offset.y / maxf(radius, 0.01), -1.0, 1.0)) + delta_pixels.y * 0.006
-	pitch = clampf(pitch, deg_to_rad(19.0), deg_to_rad(68.0))
-	_set_orbit_pose(yaw, pitch, radius)
+	if current_preset_id == "översikt":
+		var offset := global_position - current_focus
+		var radius := clampf(offset.length(), 20.0, 50.0)
+		var yaw := atan2(offset.x, offset.z) - delta_pixels.x * ORBIT_SENSITIVITY
+		var pitch := asin(clampf(offset.y / maxf(radius, 0.01), -1.0, 1.0)) + delta_pixels.y * ORBIT_SENSITIVITY
+		pitch = clampf(pitch, deg_to_rad(19.0), deg_to_rad(68.0))
+		_set_orbit_pose(yaw, pitch, radius)
+	elif follow_active and current_preset_id == "robot-follow":
+		_follow_yaw -= delta_pixels.x * ORBIT_SENSITIVITY
+		_follow_pitch = clampf(_follow_pitch + delta_pixels.y * ORBIT_SENSITIVITY, _follow_min_pitch, _follow_max_pitch)
 
 
 func zoom_overview_to(distance: float) -> void:
-	if not gestures_enabled or is_transitioning or current_preset_id != "översikt":
+	if not gestures_enabled or is_transitioning:
 		return
-	var offset := global_position - current_focus
-	var radius := clampf(distance, 5.2, 13.5)
-	var yaw := atan2(offset.x, offset.z)
-	var pitch := asin(clampf(offset.y / maxf(offset.length(), 0.01), -1.0, 1.0))
-	_set_orbit_pose(yaw, pitch, radius)
+	if current_preset_id == "översikt":
+		var offset := global_position - current_focus
+		var radius := clampf(distance, 20.0, 50.0)
+		var yaw := atan2(offset.x, offset.z)
+		var pitch := asin(clampf(offset.y / maxf(offset.length(), 0.01), -1.0, 1.0))
+		_set_orbit_pose(yaw, pitch, radius)
+	elif follow_active and current_preset_id == "robot-follow":
+		_follow_distance = clampf(distance, _follow_min_distance, _follow_max_distance)
 
 
 func _set_orbit_pose(yaw: float, pitch: float, radius: float) -> void:
@@ -162,6 +274,34 @@ func _set_orbit_pose(yaw: float, pitch: float, radius: float) -> void:
 	look_at(current_focus, Vector3.UP)
 
 
+func _follow_position_for(focus: Vector3) -> Vector3:
+	var horizontal := cos(_follow_pitch) * _follow_distance
+	var offset := Vector3(sin(_follow_yaw) * horizontal, sin(_follow_pitch) * _follow_distance, cos(_follow_yaw) * horizontal)
+	return _constrain_position(focus, focus + offset)
+
+
+func _smooth_damp_vector(current_value: Vector3, target_value: Vector3, velocity: Vector3, smooth_time: float, delta: float) -> Array[Vector3]:
+	var omega := 2.0 / maxf(0.01, smooth_time)
+	var x := omega * delta
+	var decay := 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
+	var change := current_value - target_value
+	var temp := (velocity + omega * change) * delta
+	var new_velocity := (velocity - omega * temp) * decay
+	var result := target_value + (change + temp) * decay
+	return [result, new_velocity]
+
+
+func _clear_follow_state(emit_signal := false) -> void:
+	var was_following := follow_active
+	follow_active = false
+	_follow_target = null
+	followed_robot_id = ""
+	_follow_position_velocity = Vector3.ZERO
+	_follow_focus_velocity = Vector3.ZERO
+	if emit_signal and was_following:
+		follow_state_changed.emit(false, "")
+
+
 func _constrain_position(focus: Vector3, desired: Vector3) -> Vector3:
 	var result := desired
 	if get_world_3d() != null:
@@ -169,7 +309,7 @@ func _constrain_position(focus: Vector3, desired: Vector3) -> Vector3:
 		var query := PhysicsRayQueryParameters3D.create(from, desired, COLLISION_WORLD)
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
-			result = hit["position"] + hit["normal"] * 0.38
+			result = hit["position"] + hit["normal"] * 0.62
 	result.y = maxf(result.y, 0.72)
 	return result
 
@@ -178,6 +318,23 @@ func _process(delta: float) -> void:
 	_last_frame_ms = delta * 1000.0
 	if is_transitioning:
 		_transition_max_frame_ms = maxf(_transition_max_frame_ms, _last_frame_ms)
+		return
+	if not follow_active or current_preset_id != "robot-follow":
+		return
+	if not is_instance_valid(_follow_target):
+		push_warning("Follow target disappeared; returning camera to overview")
+		_clear_follow_state(true)
+		return_to_overview()
+		return
+	var target_focus := _follow_target.global_position + Vector3(0.0, _follow_focus_height, 0.0)
+	var desired_position := _follow_position_for(target_focus)
+	var next_position := _smooth_damp_vector(global_position, desired_position, _follow_position_velocity, _follow_smooth_time, delta)
+	global_position = _constrain_position(target_focus, next_position[0])
+	_follow_position_velocity = next_position[1]
+	var next_focus := _smooth_damp_vector(current_focus, target_focus, _follow_focus_velocity, _follow_smooth_time, delta)
+	current_focus = next_focus[0]
+	_follow_focus_velocity = next_focus[1]
+	look_at(current_focus, Vector3.UP)
 
 
 func _transition_curve(value: String) -> Tween.TransitionType:

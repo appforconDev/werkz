@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "rooms": [
+    {
+      "id": "workshop",
+      "title": "WORKSHOP",
+      "floor_size": [12.0, 0.2, 12.0],
+      "floor_position": [-6.0, -0.1, 0.0],
+      "floor_color": "a79a83"
+    },
+    {
+      "id": "archive",
+      "title": "ARCHIVE",
+      "floor_size": [12.0, 0.2, 12.0],
+      "floor_position": [6.0, -0.1, 0.0],
+      "floor_color": "b1a58f"
+    }
+  ],
+  "walls": [
+    {"id": "WorkshopBackLeft", "size": [4.0, 3.0, 0.24], "position": [-10.0, 1.5, -6.0], "color": "687078"},
+    {"id": "WorkshopBackRight", "size": [4.0, 3.0, 0.24], "position": [-2.0, 1.5, -6.0], "color": "687078"},
+    {"id": "WorkshopDoorLintel", "size": [4.0, 0.72, 0.24], "position": [-6.0, 2.64, -6.0], "color": "687078"},
+    {"id": "ArchiveBack", "size": [12.0, 3.0, 0.24], "position": [6.0, 1.5, -6.0], "color": "687078"},
+    {"id": "WorkshopFront", "size": [12.0, 3.0, 0.24], "position": [-6.0, 1.5, 6.0], "color": "788078"},
+    {"id": "ArchiveFront", "size": [12.0, 3.0, 0.24], "position": [6.0, 1.5, 6.0], "color": "788078"},
+    {"id": "WestWall", "size": [0.24, 3.0, 12.0], "position": [-12.0, 1.5, 0.0], "color": "788078"},
+    {"id": "EastWall", "size": [0.24, 3.0, 12.0], "position": [12.0, 1.5, 0.0], "color": "788078"},
+    {"id": "DividerNorth", "size": [0.24, 3.0, 4.0], "position": [0.0, 1.5, -4.0], "color": "687078"},
+    {"id": "DividerSouth", "size": [0.24, 3.0, 4.0], "position": [0.0, 1.5, 4.0], "color": "687078"},
+    {"id": "DividerLintel", "size": [0.24, 0.72, 4.0], "position": [0.0, 2.64, 0.0], "color": "687078"}
+  ],
+  "door": {
+    "position": [-6.0, 1.14, -5.8],
+    "interaction_position": [-6.0, 1.16, -5.76],
+    "interaction_size": [1.75, 2.35, 0.46]
+  },
+  "desks": [
+    {"id": "WorkshopDeskNorth", "target": "skrivbord", "position": [-8.0, 0.82, -2.8], "color": "8e7358"},
+    {"id": "WorkshopDeskSouth", "target": "skrivbord-soder", "position": [-8.0, 0.82, 2.8], "color": "8e7358"},
+    {"id": "ArchiveDeskNorth", "target": "arkiv-skrivbord", "position": [8.0, 0.82, -2.8], "color": "96785b"},
+    {"id": "ArchiveDeskSouth", "target": "arkiv-skrivbord-soder", "position": [8.0, 0.82, 2.8], "color": "96785b"}
+  ],
+  "robots": [
+    {
+      "id": "amber",
+      "name": "M-04 / WELDING",
+      "body_color": "879196",
+      "head_color": "d4aa68",
+      "speed": 1.1,
+      "pause_seconds": 2.0,
+      "initial_delay": 0.0,
+      "path": [[-8.0, 0.0, -2.8], [-4.4, 0.0, -2.8], [-2.0, 0.0, -1.1], [2.0, 0.0, -1.1], [4.4, 0.0, -2.8], [8.0, 0.0, -2.8]]
+    },
+    {
+      "id": "blue",
+      "name": "R-17 / RECORDS",
+      "body_color": "667f93",
+      "head_color": "b06e56",
+      "speed": 1.0,
+      "pause_seconds": 2.4,
+      "initial_delay": 5.0,
+      "path": [[-8.0, 0.0, 2.8], [-4.4, 0.0, 2.8], [-2.0, 0.0, 1.1], [2.0, 0.0, 1.1], [4.4, 0.0, 2.8], [8.0, 0.0, 2.8]]
+    }
+  ]
+}

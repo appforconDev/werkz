@@ -3,25 +3,62 @@
   "default": "översikt",
   "presets": {
     "översikt": {
-      "position": [0.0, 6.0, 11.0],
+      "position": [0.0, 24.0, 36.0],
       "focus": [0.0, 1.0, 0.0],
       "fov": 58.0,
       "transition_time": 0.45,
       "easing": "cubic_in_out"
     },
     "dörr": {
-      "position": [0.0, 2.8, -2.0],
-      "focus": [0.0, 1.2, -5.55],
+      "position": [-6.0, 2.8, -2.0],
+      "focus": [-6.0, 1.2, -5.55],
       "fov": 48.0,
       "transition_time": 0.55,
       "easing": "cubic_in_out"
     },
     "skrivbord": {
-      "position": [3.7, 3.0, 0.8],
-      "focus": [2.0, 0.82, -2.65],
+      "position": [-4.7, 3.0, 1.2],
+      "focus": [-8.0, 0.82, -2.8],
       "fov": 46.0,
       "transition_time": 0.55,
       "easing": "sine_in_out"
+    },
+    "skrivbord-soder": {
+      "position": [-4.7, 3.0, -1.2],
+      "focus": [-8.0, 0.82, 2.8],
+      "fov": 46.0,
+      "transition_time": 0.55,
+      "easing": "sine_in_out"
+    },
+    "arkiv-skrivbord": {
+      "position": [11.3, 3.0, 1.2],
+      "focus": [8.0, 0.82, -2.8],
+      "fov": 46.0,
+      "transition_time": 0.55,
+      "easing": "sine_in_out"
+    },
+    "arkiv-skrivbord-soder": {
+      "position": [11.3, 3.0, -1.2],
+      "focus": [8.0, 0.82, 2.8],
+      "fov": 46.0,
+      "transition_time": 0.55,
+      "easing": "sine_in_out"
+    },
+    "robot-follow": {
+      "position": [7.0, 4.0, 4.0],
+      "focus": [0.0, 1.0, 0.0],
+      "fov": 52.0,
+      "transition_time": 0.6,
+      "easing": "cubic_in_out",
+      "distance": 7.0,
+      "height": 4.0,
+      "angle_deg": 45.0,
+      "focus_height": 1.0,
+      "min_distance": 5.2,
+      "max_distance": 13.5,
+      "min_pitch_deg": 18.0,
+      "max_pitch_deg": 68.0,
+      "smooth_time": 0.32
     }
   }
 }
