@@ -1,3 +1,7 @@
 /build/
 /.godot/
 /build_stamp.json
+/ios-plugins/.build/
+/ios-plugins/bin/
+/ios-plugins/.sconsign.dblite
+/ios-plugins/src/*.o

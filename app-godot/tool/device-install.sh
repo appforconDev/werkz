@@ -38,6 +38,8 @@ STAMP="B${BUILD_NO} · ${SHA}"
 printf '{"stamp":"%s","sha":"%s","build":%s}\n' "$STAMP" "$SHA" "$BUILD_NO" > "$ROOT/build_stamp.json"
 echo "Werkz Godot S1 — $STAMP"
 
+"$ROOT/ios-plugins/build.sh"
+
 mkdir -p "$ROOT/build"
 touch "$ROOT/build/.gdignore"
 mkdir -p "$OUT" "$DERIVED"

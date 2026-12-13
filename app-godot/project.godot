@@ -8,6 +8,10 @@ config/version="0.1.0-s1"
 config/icon="res://assets/spike_icon.svg"
 run/main_scene="res://scenes/main.tscn"
 
+[autoload]
+
+Haptics="*res://scripts/haptics.gd"
+
 [display]
 
 window/size/viewport_width=390

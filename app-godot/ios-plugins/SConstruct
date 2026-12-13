@@ -1,0 +1,33 @@
+import os
+
+opts = Variables([], ARGUMENTS)
+opts.Add(EnumVariable("target", "Compilation target", "release_debug", ["release", "release_debug"]))
+opts.Add(EnumVariable("arch", "Architecture", "arm64", ["arm64", "x86_64"]))
+opts.Add(BoolVariable("simulator", "Build for simulator", False))
+opts.Add(PathVariable("godot_source", "Godot 4.7.2 source checkout", ".build/godot-4.7.2"))
+opts.Add(PathVariable("output_dir", "Output directory", "bin"))
+env = DefaultEnvironment()
+opts.Update(env)
+
+sdk_name = "iphonesimulator" if env["simulator"] else "iphoneos"
+sdk_path = os.popen("xcrun --sdk " + sdk_name + " --show-sdk-path").read().strip()
+if not sdk_path:
+    Exit("Could not locate " + sdk_name + " SDK")
+module_cache = os.path.abspath(".build/module-cache")
+os.makedirs(module_cache, exist_ok=True)
+
+minimum = "-mios-simulator-version-min=16.0" if env["simulator"] else "-miphoneos-version-min=16.0"
+env.Append(CPPPATH=[env["godot_source"], os.path.join(env["godot_source"], "platform/ios")])
+env.Append(CCFLAGS=["-fmodules", "-fcxx-modules", "-fmodules-cache-path=" + module_cache, "-fobjc-arc", "-fblocks", "-fvisibility=hidden", "-fno-exceptions", "-arch", env["arch"], "-isysroot", sdk_path, "-stdlib=libc++", minimum, "-DPTRCALL_ENABLED", "-DIOS_ENABLED", "-DUNIX_ENABLED", "-DCOREAUDIO_ENABLED"])
+env.Append(CXXFLAGS=["-std=gnu++17"])
+env.Append(LINKFLAGS=["-arch", env["arch"], "-isysroot", sdk_path])
+
+if env["target"] == "release_debug":
+    env.Append(CXXFLAGS=["-O2", "-DNDEBUG", "-DNS_BLOCK_ASSERTIONS=1", "-DDEBUG_ENABLED", "-fomit-frame-pointer"])
+else:
+    env.Append(CXXFLAGS=["-O2", "-DNDEBUG", "-DNS_BLOCK_ASSERTIONS=1", "-fomit-frame-pointer"])
+
+source = File("src/werkz_haptics.mm")
+suffix = "simulator" if env["simulator"] else "device"
+archive = os.path.join(env["output_dir"], "libWerkzHaptics-" + suffix + "-" + env["target"] + ".a")
+Default(env.StaticLibrary(target=archive, source=[source]))

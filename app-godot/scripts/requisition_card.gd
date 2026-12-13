@@ -363,6 +363,8 @@ func _input(event: InputEvent) -> void:
 
 
 func _begin_drag(position: Vector2) -> void:
+	Haptics.prepare_selection()
+	Haptics.prepare_impact("heavy")
 	if _spring_tween != null and _spring_tween.is_running():
 		_spring_tween.kill()
 	_grip = position - _card.position
@@ -387,7 +389,7 @@ func _update_drag(position: Vector2, relative: Vector2) -> void:
 	_update_preview()
 	if absf(_drag.x) > threshold:
 		# Flutter calls selectionClick on every drag update beyond the threshold.
-		Input.vibrate_handheld(12, 0.2)
+		Haptics.selection()
 
 
 func _finish_drag(position: Vector2) -> void:
@@ -459,7 +461,7 @@ func _commit(decision: String) -> void:
 	_stamp_label.text = "APPROVED" if decision == "allow" else "DENIED"
 	_stamp_label.add_theme_color_override("font_color", color)
 	_stamp_panel.add_theme_stylebox_override("panel", _panel_style(Color(0, 0, 0, 0), color, 5, 22, 22, 10, 10))
-	Input.vibrate_handheld(75, 1.0)
+	Haptics.impact("heavy")
 	_audio.stop()
 	_audio.play()
 	if reduced_effects:
