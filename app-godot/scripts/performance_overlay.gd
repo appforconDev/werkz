@@ -1,5 +1,8 @@
 extends CanvasLayer
 
+signal tuning_requested
+signal overlay_visibility_changed(visible: bool)
+
 const SAFE_AREA_SCRIPT := preload("res://scripts/safe_area.gd")
 const WINDOW_SECONDS := 5.0
 
@@ -14,6 +17,10 @@ var _refresh := 0.0
 var _label: Label
 var _follow_active := false
 var _followed_robot_id := ""
+var _hold_timer: Timer
+var _hold_touch_index := -1
+var _hold_origin := Vector2.ZERO
+var _panel_touch_indices: Dictionary = {}
 
 
 func _ready() -> void:
@@ -37,7 +44,8 @@ func _ready() -> void:
 	panel.offset_right = 278
 	panel.offset_top = 8
 	panel.offset_bottom = 150
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel.gui_input.connect(_on_metrics_panel_gui_input)
 	frame.add_child(panel)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.10, 0.11, 0.88)
@@ -52,6 +60,52 @@ func _ready() -> void:
 	_label.add_theme_font_size_override("font_size", 12)
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(_label)
+	_hold_timer = Timer.new()
+	_hold_timer.one_shot = true
+	_hold_timer.wait_time = 0.7
+	_hold_timer.timeout.connect(_on_hold_timeout)
+	add_child(_hold_timer)
+
+
+func _on_hold_timeout() -> void:
+	_panel_touch_indices.clear()
+	_hold_touch_index = -1
+	tuning_requested.emit()
+
+
+func _on_metrics_panel_gui_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_panel_touch_indices[event.index] = true
+			if _panel_touch_indices.size() >= 3:
+				_hold_timer.stop()
+				_panel_touch_indices.clear()
+				_hold_touch_index = -1
+				toggle_overlay()
+			elif _panel_touch_indices.size() == 1:
+				_hold_touch_index = event.index
+				_hold_origin = event.position
+				_hold_timer.start()
+			else:
+				_hold_timer.stop()
+		else:
+			_panel_touch_indices.erase(event.index)
+			if event.index == _hold_touch_index:
+				_hold_timer.stop()
+				_hold_touch_index = -1
+	elif event is InputEventScreenDrag and event.index == _hold_touch_index:
+		if event.position.distance_to(_hold_origin) > 12.0:
+			_hold_timer.stop()
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_hold_origin = event.position
+			_hold_timer.start()
+		else:
+			_hold_timer.stop()
+	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if event.position.distance_to(_hold_origin) > 12.0:
+			_hold_timer.stop()
+	get_viewport().set_input_as_handled()
 
 
 func set_mode(mode: String) -> void:
@@ -104,6 +158,7 @@ func _process(delta: float) -> void:
 func toggle_overlay() -> void:
 	if OS.is_debug_build():
 		visible = not visible
+		overlay_visibility_changed.emit(visible)
 
 
 func _fps_for(mode: String) -> float:

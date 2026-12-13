@@ -5,6 +5,7 @@ const METRICS_SCRIPT := preload("res://scripts/performance_overlay.gd")
 const SAFE_AREA_SCRIPT := preload("res://scripts/safe_area.gd")
 const WORLD_LAYOUT_PATH := "res://content/world_layout.json"
 const COLLISION_WORLD := 1
+const COLLISION_WALLS := 4
 const INTERACTABLE_MASK := 2
 const DRAG_TAP_LIMIT := 9.0
 
@@ -29,6 +30,7 @@ var _waypoint_neighbors: Dictionary = {}
 var _desk_arrivals: Dictionary = {}
 var _geometry_instances: Array[GeometryInstance3D] = []
 var _first_visible_instance_ids: Dictionary = {}
+var _wall_fades: Dictionary = {}
 var _form_canvas: CanvasLayer
 var _form_panel: PanelContainer
 var _form_title: Label
@@ -43,6 +45,10 @@ var _start_usec := 0
 var _follow_badge_layer: CanvasLayer
 var _follow_badge: PanelContainer
 var _follow_badge_label: Label
+var _camera_tuning_panel: PanelContainer
+var _camera_tuning_controls: Dictionary = {}
+var _camera_tuning_active := false
+var _two_touch_centroid := Vector2.ZERO
 
 
 func _init() -> void:
@@ -68,13 +74,17 @@ func _ready() -> void:
 	_create_follow_badge()
 	_load_build_stamp()
 	metrics = METRICS_SCRIPT.new()
+	metrics.tuning_requested.connect(_open_camera_tuning)
+	metrics.overlay_visibility_changed.connect(_on_debug_overlay_visibility_changed)
 	add_child(metrics)
+	_create_camera_tuning_ui()
 	await get_tree().process_frame
 	if is_instance_valid(metrics):
 		metrics.set_engine_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
 
 
 func _process(delta: float) -> void:
+	_update_wall_fades(delta)
 	for i in range(_robots.size()):
 		_advance_robot(i, delta)
 	if OS.is_debug_build():
@@ -84,7 +94,7 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _form_active or _form_closing or camera == null or camera.is_transitioning or not _camera_allows_world_taps():
+	if _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning or not _camera_allows_world_taps():
 		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
@@ -113,7 +123,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _form_active or _form_closing or camera == null or camera.is_transitioning:
+	if _form_active or _form_closing or _camera_tuning_active or camera == null or camera.is_transitioning:
 		return
 	if event is InputEventScreenTouch:
 		_handle_screen_touch(event)
@@ -136,6 +146,7 @@ func _handle_screen_touch(event: InputEventScreenTouch) -> void:
 			var points: Array = _touch_positions.values()
 			_pinch_start_distance = (points[0] as Vector2).distance_to(points[1] as Vector2)
 			_pinch_start_camera_distance = camera.global_position.distance_to(camera.current_focus)
+			_two_touch_centroid = ((points[0] as Vector2) + (points[1] as Vector2)) * 0.5
 		elif _touch_positions.size() == 3 and OS.is_debug_build() and is_instance_valid(metrics):
 			_multi_touch = true
 			metrics.toggle_overlay()
@@ -163,6 +174,9 @@ func _handle_screen_drag(event: InputEventScreenDrag) -> void:
 		_touch_moved = true
 		var points: Array = _touch_positions.values()
 		var distance := (points[0] as Vector2).distance_to(points[1] as Vector2)
+		var centroid := ((points[0] as Vector2) + (points[1] as Vector2)) * 0.5
+		camera.pan_overview_by(centroid - _two_touch_centroid, get_viewport().get_visible_rect().size.y)
+		_two_touch_centroid = centroid
 		if distance > 1.0 and _pinch_start_distance > 1.0:
 			camera.zoom_overview_to(_pinch_start_camera_distance * _pinch_start_distance / distance)
 	get_viewport().set_input_as_handled()
@@ -346,12 +360,11 @@ func _create_world() -> void:
 	sun.rotation_degrees = Vector3(-48.0, -22.0, 0.0)
 	sun.light_energy = 1.1
 	add_child(sun)
-	for room_value in _layout["rooms"]:
-		var room: Dictionary = room_value
-		_add_box(String(room["id"]).capitalize() + "Floor", _vec3(room["floor_size"]), _vec3(room["floor_position"]), Color(String(room["floor_color"])), true)
+	var floor: Dictionary = _layout["floor"]
+	_add_box("WorldFloor", _vec3(floor["size"]), _vec3(floor["position"]), Color(String(floor["color"])), true)
 	for wall_value in _layout["walls"]:
 		var wall: Dictionary = wall_value
-		_add_box(String(wall["id"]), _vec3(wall["size"]), _vec3(wall["position"]), Color(String(wall["color"])), true)
+		_create_wall(wall)
 	_add_room_sign("WORKSHOP", Vector3(-2.0, 2.15, -5.78), Vector3(3.2, 0.72, 0.10))
 	_add_room_sign("ARCHIVE", Vector3(6.0, 2.15, -5.78), Vector3(3.6, 0.72, 0.10))
 	_create_door(_layout["door"])
@@ -361,6 +374,108 @@ func _create_world() -> void:
 	for robot_value in _layout["robots"]:
 		_create_robot(robot_value)
 	_draw_waypoint_graph()
+
+
+func _create_wall(config: Dictionary) -> void:
+	var wall_id := String(config["id"])
+	var size := _vec3(config["size"])
+	var position := _vec3(config["position"])
+	var color := Color(String(config["color"]))
+	var body := StaticBody3D.new()
+	body.name = wall_id
+	body.collision_layer = COLLISION_WALLS
+	body.collision_mask = 0
+	body.position = position
+	body.set_meta("wall_id", wall_id)
+	body.set_meta("wall_fade_active", false)
+	body.set_meta("wall_fade_alpha", 1.0)
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape.shape = box
+	body.add_child(shape)
+	var mesh := MeshInstance3D.new()
+	var box_mesh := BoxMesh.new()
+	box_mesh.size = size
+	mesh.mesh = box_mesh
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.roughness = 0.92
+	mesh.material_override = material
+	body.add_child(mesh)
+	add_child(body)
+	_wall_fades[wall_id] = {
+		"body": body,
+		"mesh": mesh,
+		"material": material,
+		"color": color,
+		"alpha": 1.0,
+		"candidate_seconds": 0.0,
+		"clear_seconds": 0.0,
+		"active": false,
+	}
+
+
+func _update_wall_fades(delta: float) -> void:
+	if not is_instance_valid(camera) or _wall_fades.is_empty():
+		return
+	var candidates: Dictionary = {}
+	var query_segments: Array = []
+	if camera.current_preset_id == "översikt" and not camera.is_transitioning:
+		for room_value in _layout["rooms"]:
+			var room: Dictionary = room_value
+			var center := _vec3(room["center"])
+			var camera_side := camera.global_position - center
+			camera_side.y = 0.0
+			if camera_side.length_squared() > 0.001:
+				camera_side = camera_side.normalized()
+			var half_extents: Array = room["half_extents"]
+			var sample_distance := minf(float(half_extents[0]) / maxf(absf(camera_side.x), 0.001), float(half_extents[1]) / maxf(absf(camera_side.z), 0.001)) - 0.8
+			var near_edge_sample := center + camera_side * maxf(0.5, sample_distance) + Vector3(0.0, 0.2, 0.0)
+			query_segments.append([near_edge_sample, camera.global_position])
+	else:
+		query_segments.append(camera.wall_fade_segment())
+	for segment_value in query_segments:
+		var segment: Array = segment_value
+		var query := PhysicsRayQueryParameters3D.create(segment[0], segment[1], COLLISION_WALLS)
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty():
+			continue
+		var collider: Object = hit.get("collider")
+		if collider is Node and collider.has_meta("wall_id"):
+			candidates[String(collider.get_meta("wall_id"))] = true
+	var wall_limits: Dictionary = camera.camera_limits["walls"]
+	var hysteresis := float(wall_limits["hysteresis_seconds"])
+	var fade_duration := maxf(0.01, float(wall_limits["fade_duration"]))
+	var faded_alpha := float(wall_limits["fade_opacity"])
+	for wall_id_value in _wall_fades.keys():
+		var wall_id := String(wall_id_value)
+		var state: Dictionary = _wall_fades[wall_id]
+		var body: StaticBody3D = state["body"]
+		var candidate := candidates.has(wall_id)
+		if candidate:
+			state["candidate_seconds"] = float(state["candidate_seconds"]) + delta
+			state["clear_seconds"] = 0.0
+			if not bool(state["active"]) and float(state["candidate_seconds"]) >= hysteresis:
+				state["active"] = true
+				if OS.is_debug_build():
+					print("[WallFade] ACTIVE frame=%d wall=%s opacity=%.2f" % [Engine.get_process_frames(), wall_id, faded_alpha])
+		else:
+			state["candidate_seconds"] = 0.0
+			state["clear_seconds"] = float(state["clear_seconds"]) + delta
+			if bool(state["active"]) and float(state["clear_seconds"]) >= hysteresis:
+				state["active"] = false
+				if OS.is_debug_build():
+					print("[WallFade] RELEASED frame=%d wall=%s" % [Engine.get_process_frames(), wall_id])
+		var target_alpha := faded_alpha if bool(state["active"]) else 1.0
+		var alpha_speed := absf(1.0 - faded_alpha) / fade_duration
+		state["alpha"] = move_toward(float(state["alpha"]), target_alpha, alpha_speed * delta)
+		var color: Color = state["color"]
+		(state["material"] as StandardMaterial3D).albedo_color = Color(color.r, color.g, color.b, float(state["alpha"]))
+		body.set_meta("wall_fade_active", bool(state["active"]))
+		body.set_meta("wall_fade_alpha", float(state["alpha"]))
+		_wall_fades[wall_id] = state
 
 
 func _build_waypoint_graph(config: Dictionary) -> void:
@@ -798,6 +913,142 @@ func _create_follow_badge() -> void:
 func _return_to_overview_button() -> void:
 	if is_instance_valid(camera) and not camera.is_transitioning:
 		camera.return_to_overview("overview button")
+
+
+func _create_camera_tuning_ui() -> void:
+	var tuning_layer := CanvasLayer.new()
+	tuning_layer.name = "CameraTuningLayer"
+	tuning_layer.layer = 32
+	add_child(tuning_layer)
+	var safe = SAFE_AREA_SCRIPT.new()
+	safe.name = "CameraTuningSafeArea"
+	tuning_layer.add_child(safe)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	safe.add_child(center)
+	_camera_tuning_panel = PanelContainer.new()
+	_camera_tuning_panel.name = "CameraTuningPanel"
+	_camera_tuning_panel.custom_minimum_size = Vector2(340.0, 620.0)
+	_camera_tuning_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_camera_tuning_panel.visible = false
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color("20292d")
+	panel_style.border_color = Color("d4aa68")
+	panel_style.set_border_width_all(2)
+	panel_style.set_corner_radius_all(5)
+	panel_style.content_margin_left = 12
+	panel_style.content_margin_right = 12
+	panel_style.content_margin_top = 10
+	panel_style.content_margin_bottom = 10
+	_camera_tuning_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_camera_tuning_panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 8)
+	_camera_tuning_panel.add_child(column)
+	var header := HBoxContainer.new()
+	column.add_child(header)
+	var title := Label.new()
+	title.text = "CAMERA TUNING"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_color_override("font_color", Color("fff3d3"))
+	title.add_theme_font_size_override("font_size", 18)
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_child(title)
+	var close := Button.new()
+	close.text = "CLOSE"
+	close.pressed.connect(_close_camera_tuning)
+	header.add_child(close)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(scroll)
+	var sliders := VBoxContainer.new()
+	sliders.add_theme_constant_override("separation", 8)
+	scroll.add_child(sliders)
+	_add_camera_limit_slider(sliders, "Overview tilt minimum", "overview", "min_tilt_deg", "°")
+	_add_camera_limit_slider(sliders, "Overview tilt maximum", "overview", "max_tilt_deg", "°")
+	_add_camera_limit_slider(sliders, "Overview default tilt", "overview", "default_tilt_deg", "°")
+	_add_camera_limit_slider(sliders, "Overview yaw limit", "overview", "yaw_limit_deg", "°")
+	_add_camera_limit_slider(sliders, "Overview zoom minimum", "overview", "min_distance", " m")
+	_add_camera_limit_slider(sliders, "Overview zoom maximum", "overview", "max_distance", " m")
+	_add_camera_limit_slider(sliders, "Overview default zoom", "overview", "default_distance", " m")
+	_add_camera_limit_slider(sliders, "Overview pan X", "overview", "pan_extent_x", " m")
+	_add_camera_limit_slider(sliders, "Overview pan Z", "overview", "pan_extent_z", " m")
+	_add_camera_limit_slider(sliders, "Follow zoom minimum", "follow", "min_distance", " m")
+	_add_camera_limit_slider(sliders, "Follow zoom maximum", "follow", "max_distance", " m")
+	_add_camera_limit_slider(sliders, "Wall faded opacity", "walls", "fade_opacity", "")
+	_add_camera_limit_slider(sliders, "Release collision at opacity", "walls", "collision_release_opacity", "")
+	_add_camera_limit_slider(sliders, "Wall fade time", "walls", "fade_duration", " s")
+	_add_camera_limit_slider(sliders, "Wall hysteresis", "walls", "hysteresis_seconds", " s")
+	_refresh_camera_tuning_values()
+
+
+func _add_camera_limit_slider(parent: VBoxContainer, title: String, section: String, key: String, suffix: String) -> void:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	parent.add_child(row)
+	var id := section + "." + key
+	var label := Label.new()
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_color_override("font_color", Color("eee7d7"))
+	label.add_theme_font_size_override("font_size", 12)
+	row.add_child(label)
+	var slider := HSlider.new()
+	var range_values: Array = camera.camera_limits["debug_ranges"][id]
+	slider.min_value = float(range_values[0])
+	slider.max_value = float(range_values[1])
+	slider.step = float(range_values[2])
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(slider)
+	_camera_tuning_controls[id] = {"title": title, "suffix": suffix, "label": label, "slider": slider, "section": section, "key": key}
+	slider.value_changed.connect(func(value: float) -> void:
+		camera.set_camera_limit(section, key, value)
+		_refresh_camera_tuning_values()
+	)
+
+
+func _refresh_camera_tuning_values() -> void:
+	for control_value in _camera_tuning_controls.values():
+		var control: Dictionary = control_value
+		var section := String(control["section"])
+		var key := String(control["key"])
+		var value := float(camera.camera_limits[section][key])
+		var label: Label = control["label"]
+		label.text = "%s  %.2f%s" % [String(control["title"]), value, String(control["suffix"])]
+		var slider: HSlider = control["slider"]
+		if not is_equal_approx(slider.value, value):
+			slider.value = value
+
+
+func _open_camera_tuning() -> void:
+	if not OS.is_debug_build() or not is_instance_valid(_camera_tuning_panel):
+		return
+	_clear_touch_tracking()
+	_refresh_camera_tuning_values()
+	_camera_tuning_active = true
+	_camera_tuning_panel.visible = true
+
+
+func _close_camera_tuning() -> void:
+	_clear_touch_tracking()
+	_camera_tuning_active = false
+	if is_instance_valid(_camera_tuning_panel):
+		_camera_tuning_panel.visible = false
+
+
+func _clear_touch_tracking() -> void:
+	_touch_positions.clear()
+	_input_touch_positions.clear()
+	_input_touch_origins.clear()
+	_input_touch_moved = false
+	_input_multi_touch = false
+	_touch_moved = false
+	_multi_touch = false
+	_pinch_start_distance = 0.0
+
+
+func _on_debug_overlay_visibility_changed(_visible: bool) -> void:
+	_clear_touch_tracking()
 
 
 func _on_follow_state_changed(active: bool, robot_id: String) -> void:

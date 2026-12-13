@@ -3,7 +3,7 @@
   "default": "översikt",
   "presets": {
     "översikt": {
-      "position": [0.0, 24.0, 36.0],
+      "position": [0.0, 44.0, 34.6],
       "focus": [0.0, 1.0, 0.0],
       "fov": 58.0,
       "transition_time": 0.45,
@@ -49,16 +49,53 @@
       "focus": [0.0, 1.0, 0.0],
       "fov": 52.0,
       "transition_time": 0.6,
-      "easing": "cubic_in_out",
-      "distance": 7.0,
-      "height": 4.0,
-      "angle_deg": 45.0,
-      "focus_height": 1.0,
+      "easing": "cubic_in_out"
+    }
+  },
+  "camera_limits": {
+    "overview": {
+      "base_yaw_deg": 0.0,
+      "yaw_limit_deg": 20.0,
+      "min_tilt_deg": 40.0,
+      "max_tilt_deg": 65.0,
+      "default_tilt_deg": 52.0,
+      "min_distance": 50.0,
+      "max_distance": 66.0,
+      "default_distance": 56.0,
+      "pan_extent_x": 1.5,
+      "pan_extent_z": 2.0
+    },
+    "follow": {
       "min_distance": 5.2,
       "max_distance": 13.5,
-      "min_pitch_deg": 18.0,
-      "max_pitch_deg": 68.0,
+      "default_horizontal_distance": 7.0,
+      "default_height": 4.0,
+      "default_yaw_deg": 45.0,
+      "focus_height": 1.0,
       "smooth_time": 0.32
+    },
+    "walls": {
+      "fade_opacity": 0.18,
+      "fade_duration": 0.22,
+      "hysteresis_seconds": 0.12,
+      "collision_release_opacity": 0.30
+    },
+    "debug_ranges": {
+      "overview.min_tilt_deg": [40.0, 60.0, 1.0],
+      "overview.max_tilt_deg": [45.0, 65.0, 1.0],
+      "overview.default_tilt_deg": [40.0, 65.0, 1.0],
+      "overview.yaw_limit_deg": [0.0, 20.0, 1.0],
+      "overview.min_distance": [50.0, 62.0, 0.5],
+      "overview.max_distance": [55.0, 78.0, 0.5],
+      "overview.default_distance": [50.0, 66.0, 0.5],
+      "overview.pan_extent_x": [0.0, 5.0, 0.1],
+      "overview.pan_extent_z": [0.0, 5.0, 0.1],
+      "follow.min_distance": [4.0, 10.0, 0.1],
+      "follow.max_distance": [10.0, 16.0, 0.1],
+      "walls.fade_opacity": [0.05, 0.65, 0.01],
+      "walls.fade_duration": [0.08, 0.5, 0.01],
+      "walls.hysteresis_seconds": [0.0, 0.35, 0.01],
+      "walls.collision_release_opacity": [0.1, 0.5, 0.01]
     }
   }
 }
