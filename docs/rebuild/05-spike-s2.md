@@ -39,9 +39,10 @@ The Godot card uses the same elastic-out equation and cubic Bezier curves as Flu
 - Flutter bundle ID: `app.werkz.werkzApp`. Godot bundle ID: `com.winberghmedia.werkzcameraspike`. They differ, so both apps can be installed together.
 - Review capture: [05-spike-s2-card.png](05-spike-s2-card.png), generated at 390×844 and visually inspected. It is a Godot-rendered review image, not a Flutter golden or an iPhone performance measurement.
 
-### Haptics limitation
+### Device results
 
-Godot's built-in `Input.vibrate_handheld()` is documented for iOS and accepts a duration and amplitude (iOS 13+ for duration). This spike maps the Flutter selection trigger to a short, low-amplitude vibration and the commit trigger to a longer, full-amplitude vibration at the same event points. It does not call UIKit's selection/impact feedback generators, so exact tactile equivalence remains an on-device comparison gate. Source: [Godot 4.7 Input documentation](https://docs.godotengine.org/en/4.7/classes/class_input.html), checked 2026-12-13.
+- **B115:** card drag and commit threshold approved on the iPhone 12. The 0.26 × card-width threshold and the Flutter-matched motion passed the device check.
+- **B116 · `a128786`:** native iOS haptics plugin approved on device. It calls `selectionClick` after the commit threshold and `heavyImpact` on commit, matching the Flutter trigger points. The Godot built-in vibration fallback is not used.
 
 ## Verification status
 
@@ -49,4 +50,4 @@ Godot's built-in `Input.vibrate_handheld()` is documented for iOS and accepts a 
 - Fixture JSON validates; the copied WAV matches byte-for-byte.
 - Godot 4.7.2 editor import and headless scene launch complete without script parse/runtime errors. Godot emits a macOS CA certificate warning in this sandbox; it does not prevent the project from launching.
 - The 390×844 rendered card was reviewed for clipping and hierarchy. It fits; the debug FPS/p95 panel remains visible.
-- iPhone 12 frame rate during card display/fly-off/stamp, actual haptic feel, and rapid repeated swipes have not been measured in this session. These remain physical-device gates; the desktop render's 60 FPS is not evidence for the iPhone threshold.
+- iPhone 12 frame rate during card display/fly-off/stamp and rapid repeated swipes have not been measured in this session. These remain physical-device gates; the desktop render's 60 FPS is not evidence for the iPhone threshold.
