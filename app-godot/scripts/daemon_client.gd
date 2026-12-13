@@ -3,21 +3,27 @@ extends CanvasLayer
 signal event_received(event: Dictionary, replay: bool)
 signal pending_received(pending: Array)
 signal connection_changed(state: String, reason: String)
+signal pairing_view_changed(visible: bool)
 
-const STORE_PATH := "user://daemon_pairing.json"
 const PROTOCOL_VERSION := 1
 const HEARTBEAT_SECONDS := 20.0
 const MAX_MISSED_PONGS := 2
 const BASE_BACKOFF := 1.0
 const MAX_BACKOFF := 30.0
-const WARNING := "DEBUG ONLY: pairing credentials are stored in user:// without Keychain protection. Temporary S3 storage; replace with QR + Keychain in S4."
-
 var _payload: Dictionary = {}
 var _session_token := ""
+var _native
 var _socket := WebSocketPeer.new()
 var _http_pair: HTTPRequest
+var _http_unpair: HTTPRequest
 var _status: Label
 var _pair_field: LineEdit
+var _pair_error: Label
+var _pairing_root: Control
+var _status_panel: PanelContainer
+var _status_row_label: Label
+var _pairing_visible := false
+var _pending_payload: Dictionary = {}
 var _reason := ""
 var _last_event_id := ""
 var _seen_ids: Dictionary = {}
@@ -34,12 +40,16 @@ var _release_requests: Dictionary = {}
 
 
 func _ready() -> void:
-	layer = 20
+	layer = 35
+	_connect_native_plugin()
 	_build_pairing_ui()
 	_load_pairing()
 	_interface_signature = _network_signature()
 	if not _session_token.is_empty():
+		_show_pairing_view(false)
 		_connect_now()
+	else:
+		_show_pairing_view(true)
 
 
 func _process(delta: float) -> void:
@@ -93,108 +103,306 @@ func _notification(what: int) -> void:
 
 func _build_pairing_ui() -> void:
 	var root := Control.new()
+	root.name = "PairingView"
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+	_pairing_root = root
+	var background := ColorRect.new()
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.color = Color("f2e8d0")
+	root.add_child(background)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
 	var panel := PanelContainer.new()
-	panel.position = Vector2(8, 8)
-	panel.size = Vector2(374, 92 if not OS.is_debug_build() else 130)
+	panel.custom_minimum_size = Vector2(350, 390)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("e4d7bd")
 	style.border_color = Color("596168")
-	style.set_border_width_all(1)
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 5
-	style.content_margin_bottom = 5
+	style.set_border_width_all(2)
+	style.content_margin_left = 18
+	style.content_margin_right = 18
+	style.content_margin_top = 20
+	style.content_margin_bottom = 20
 	panel.add_theme_stylebox_override("panel", style)
-	root.add_child(panel)
+	center.add_child(panel)
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 3)
+	column.add_theme_constant_override("separation", 12)
 	panel.add_child(column)
+	var title := Label.new()
+	title.text = "WERKZ PAIRING"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_color_override("font_color", Color("202629"))
+	title.add_theme_font_size_override("font_size", 21)
+	column.add_child(title)
 	_status = Label.new()
-	_status.text = "Frånkopplad — klistra in pairing-payload"
+	_status.text = "Frånkopplad — skanna daemonens QR-kod"
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_color_override("font_color", Color("202629"))
-	_status.add_theme_font_size_override("font_size", 11)
+	_status.add_theme_font_size_override("font_size", 12)
 	column.add_child(_status)
+	var scan_button := Button.new()
+	scan_button.text = "SKANNA QR-KOD"
+	scan_button.custom_minimum_size = Vector2(0, 68)
+	scan_button.add_theme_font_size_override("font_size", 18)
+	scan_button.pressed.connect(_scan_qr)
+	column.add_child(scan_button)
+	var fallback := Label.new()
+	fallback.text = "ELLER KLISTRA IN PAYLOAD"
+	fallback.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fallback.add_theme_color_override("font_color", Color("4c5156"))
+	fallback.add_theme_font_size_override("font_size", 10)
+	column.add_child(fallback)
 	_pair_field = LineEdit.new()
-	_pair_field.placeholder_text = "Pairing-payload (base64url)"
-	_pair_field.custom_minimum_size.y = 31
-	_pair_field.add_theme_font_size_override("font_size", 11)
+	_pair_field.placeholder_text = "base64url pairing-payload"
+	_pair_field.custom_minimum_size.y = 42
+	_pair_field.add_theme_font_size_override("font_size", 12)
 	column.add_child(_pair_field)
+	var paste_button := Button.new()
+	paste_button.text = "KLISTRA IN FRÅN URKLIPP"
+	paste_button.custom_minimum_size.y = 42
+	paste_button.pressed.connect(_paste_clipboard)
+	column.add_child(paste_button)
 	var button := Button.new()
-	button.text = "PAIR / ANSLUT"
-	button.custom_minimum_size.y = 30
-	button.pressed.connect(_pair)
+	button.text = "PAIR"
+	button.custom_minimum_size.y = 42
+	button.pressed.connect(_submit_manual_payload)
 	column.add_child(button)
+	_pair_error = Label.new()
+	_pair_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pair_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pair_error.add_theme_color_override("font_color", Color("a02020"))
+	_pair_error.add_theme_font_size_override("font_size", 11)
+	column.add_child(_pair_error)
+	var status_bar := PanelContainer.new()
+	status_bar.position = Vector2(8, 8)
+	status_bar.size = Vector2(374, 40)
+	var status_style := StyleBoxFlat.new()
+	status_style.bg_color = Color("e4d7bd")
+	status_style.border_color = Color("596168")
+	status_style.set_border_width_all(1)
+	status_style.content_margin_left = 8
+	status_style.content_margin_right = 8
+	status_style.content_margin_top = 4
+	status_style.content_margin_bottom = 4
+	status_bar.add_theme_stylebox_override("panel", status_style)
+	root.add_child(status_bar)
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 6)
+	status_bar.add_child(status_row)
+	_status_row_label = Label.new()
+	_status_row_label.text = "DAEMON"
+	_status_row_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_row_label.add_theme_color_override("font_color", Color("202629"))
+	_status_row_label.add_theme_font_size_override("font_size", 11)
+	status_row.add_child(_status_row_label)
 	if OS.is_debug_build():
-		var warning := Label.new()
-		warning.text = WARNING
-		warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		warning.add_theme_color_override("font_color", Color("a02020"))
-		warning.add_theme_font_size_override("font_size", 9)
-		column.add_child(warning)
+		var unpair_button := Button.new()
+		unpair_button.text = "UNPAIR"
+		unpair_button.custom_minimum_size = Vector2(74, 30)
+		unpair_button.pressed.connect(_unpair)
+		status_row.add_child(unpair_button)
+	_status_panel = status_bar
+	_status_panel.visible = false
 
 
-func _pair() -> void:
-	var raw := _pair_field.text.strip_edges()
-	var normalized := raw.replace("-", "+").replace("_", "/")
+func _connect_native_plugin() -> void:
+	if not Engine.has_singleton("WerkzHaptics"):
+		return
+	_native = Engine.get_singleton("WerkzHaptics")
+	_native.connect("qr_scanned", _on_qr_scanned)
+	_native.connect("scan_cancelled", _on_scan_cancelled)
+	_native.connect("camera_denied", _on_camera_denied)
+
+
+func _scan_qr() -> void:
+	if _native == null:
+		_set_connection("frånkopplad", "QR-skannern finns bara i iOS-bygget")
+		return
+	_pair_error.text = ""
+	_native.scan_qr()
+
+
+func _on_qr_scanned(raw_value: String) -> void:
+	_process_pairing_payload(raw_value)
+
+
+func _on_scan_cancelled() -> void:
+	_pair_error.text = "QR-skanningen avbröts."
+
+
+func _on_camera_denied() -> void:
+	_pair_error.text = "Kamerabehörighet nekad. Tillåt kameraåtkomst i Inställningar."
+
+
+func _paste_clipboard() -> void:
+	_pair_field.text = _clean_payload(DisplayServer.clipboard_get())
+	_pair_error.text = ""
+
+
+func _submit_manual_payload() -> void:
+	_process_pairing_payload(_pair_field.text)
+
+
+func _clean_payload(raw: String) -> String:
+	var cleaned := ""
+	for character in raw:
+		var code := character.unicode_at(0)
+		var whitespace := code <= 0x20 or code in [0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000] or (code >= 0x2000 and code <= 0x200A)
+		var invisible := code in [0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF]
+		if whitespace or invisible:
+			continue
+		cleaned += character
+	return cleaned
+
+
+func _process_pairing_payload(raw: String) -> void:
+	var cleaned := _clean_payload(raw)
+	if cleaned.is_empty():
+		_pair_error.text = "Pairing-fältet är tomt."
+		return
+	var normalized := cleaned.replace("-", "+").replace("_", "/")
 	while normalized.length() % 4 != 0:
 		normalized += "="
-	var decoded := Marshalls.base64_to_raw(normalized).get_string_from_utf8()
-	var payload: Variant = JSON.parse_string(decoded)
-	if not payload is Dictionary or not payload.has("host") or not payload.has("port") or not payload.has("token"):
-		_set_connection("frånkopplad", "ogiltig pairing-payload")
+	var bytes := Marshalls.base64_to_raw(normalized)
+	if bytes.is_empty():
+		_pair_error.text = "Payloaden kunde inte avkodas. Skanna daemonens WERKZ QR-kod."
 		return
-	_payload = payload
+	var decoded := bytes.get_string_from_utf8()
+	var payload: Variant = JSON.parse_string(decoded)
+	if not payload is Dictionary:
+		_pair_error.text = "Payloaden kunde inte avkodas som JSON."
+		return
+	var missing: PackedStringArray = []
+	for key in ["host", "port", "token"]:
+		if not payload.has(key):
+			missing.append(key)
+	if not missing.is_empty():
+		_pair_error.text = "Pairing-payload saknar fält: %s." % ", ".join(missing)
+		return
+	if not payload["host"] is String or not payload["port"] is int or not payload["token"] is String:
+		_pair_error.text = "Pairing-payload saknar giltiga host, port eller token-fält."
+		return
+	_pending_payload = payload
 	_http_pair = HTTPRequest.new()
 	add_child(_http_pair)
 	_http_pair.request_completed.connect(_on_pair_completed)
 	var url := "http://%s:%s/pair" % [str(payload.host), str(payload.port)]
 	var err := _http_pair.request(url, PackedStringArray(["Content-Type: application/json"]), HTTPClient.METHOD_POST, JSON.stringify({"token": str(payload.token)}))
 	if err != OK:
-		_set_connection("frånkopplad", "pair HTTP-fel %s" % err)
+		_http_pair.queue_free()
+		_http_pair = null
+		_pair_error.text = "Nådde inte daemonen på %s:%s (HTTP-fel %s)." % [str(payload.host), str(payload.port), err]
+		_pending_payload.clear()
 	else:
-		_set_connection("ansluter", "pairar med daemon")
+		_pair_error.text = "Ansluter till daemonen på %s:%s …" % [str(payload.host), str(payload.port)]
 
 
 func _on_pair_completed(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if is_instance_valid(_http_pair):
+		_http_pair.queue_free()
+	_http_pair = null
 	if result != HTTPRequest.RESULT_SUCCESS:
-		_set_connection("frånkopplad", "daemonen kan inte nås")
+		_pair_error.text = "Nådde inte daemonen på %s:%s. Kontrollera att daemonen kör och att båda enheterna är på samma nätverk." % [str(_pending_payload.get("host", "?")), str(_pending_payload.get("port", "?"))]
+		_pending_payload.clear()
 		return
 	var reply: Variant = JSON.parse_string(body.get_string_from_utf8())
 	if code != 200 or not reply is Dictionary or not reply.has("sessionToken"):
-		_set_connection("frånkopplad", "pair avvisades (HTTP %s)" % code)
+		var daemon_error := str(reply.get("error", "HTTP %s" % code)) if reply is Dictionary else "HTTP %s" % code
+		if daemon_error.contains("already used"):
+			_pair_error.text = "Pairing-token har redan använts. Be datorn skapa en ny QR-kod med `werkz qr`."
+		elif daemon_error.contains("does not match"):
+			_pair_error.text = "Pairing-token har gått ut eller hör till en annan daemon. Be datorn skapa en ny QR-kod med `werkz qr`."
+		else:
+			_pair_error.text = "Pairing misslyckades på %s:%s: %s" % [str(_pending_payload.get("host", "?")), str(_pending_payload.get("port", "?")), daemon_error]
+		_pending_payload.clear()
 		return
+	var host := str(_pending_payload.get("host", ""))
+	var port := int(_pending_payload.get("port", 0))
 	_session_token = str(reply.sessionToken)
+	_payload = {"host": host, "port": port}
 	_last_event_id = ""
 	_seen_ids.clear()
-	_save_pairing()
+	if _native == null or not _native.keychain_save(host, port, _session_token, _last_event_id):
+		_session_token = ""
+		_payload.clear()
+		_pending_payload.clear()
+		_pair_error.text = "Kunde inte spara sessionen i iOS Keychain. Försök igen."
+		return
+	_pending_payload.clear()
+	_pair_field.text = ""
+	_pair_error.text = ""
+	_show_pairing_view(false)
 	_connect_now()
 
 
 func _load_pairing() -> void:
-	if not FileAccess.file_exists(STORE_PATH):
+	# S3 stored credentials in plaintext. Remove that temporary file without
+	# migrating it; only a new explicit S4 pairing can create Keychain state.
+	var legacy_path := ProjectSettings.globalize_path("user://daemon_pairing.json")
+	if FileAccess.file_exists(legacy_path):
+		DirAccess.remove_absolute(legacy_path)
+	if _native == null:
 		return
-	var file := FileAccess.open(STORE_PATH, FileAccess.READ)
-	if file == null:
+	var stored: Dictionary = _native.keychain_load()
+	if stored.is_empty():
 		return
-	var parsed: Variant = JSON.parse_string(file.get_as_text())
-	if parsed is Dictionary:
-		_payload = parsed.get("payload", {})
-		_session_token = str(parsed.get("sessionToken", ""))
-		_last_event_id = str(parsed.get("lastEventId", ""))
-		_seen_ids = parsed.get("seenEventIds", {})
-		if not _payload.is_empty():
-			_pair_field.text = "Pairing sparad för %s:%s" % [str(_payload.get("host", "")), str(_payload.get("port", ""))]
+	var host := str(stored.get("host", ""))
+	var port := int(stored.get("port", 0))
+	_session_token = str(stored.get("sessionToken", ""))
+	_last_event_id = str(stored.get("lastEventId", ""))
+	if not host.is_empty() and port > 0 and not _session_token.is_empty():
+		_payload = {"host": host, "port": port}
 
 
-func _save_pairing() -> void:
-	# TODO(S4): replace this plaintext user:// file with Keychain-backed storage.
-	# Temporary and unsafe: the pairing token and session token are credentials.
-	var file := FileAccess.open(STORE_PATH, FileAccess.WRITE)
-	if file != null:
-		file.store_string(JSON.stringify({"payload": _payload, "sessionToken": _session_token, "lastEventId": _last_event_id, "seenEventIds": _seen_ids}))
+func _persist_event_cursor() -> void:
+	if _native != null and not _payload.is_empty() and not _session_token.is_empty():
+		if not _native.keychain_save(str(_payload.host), int(_payload.port), _session_token, _last_event_id):
+			_set_connection("ansluten", "Keychain kunde inte uppdatera senaste event-ID")
+
+
+func _show_pairing_view(show: bool) -> void:
+	_pairing_visible = show
+	if is_instance_valid(_pairing_root):
+		_pairing_root.visible = show
+	if is_instance_valid(_status_panel):
+		_status_panel.visible = not show
+	pairing_view_changed.emit(show)
+
+
+func _unpair() -> void:
+	if _native == null or not _native.keychain_delete():
+		_pair_error.text = "Kunde inte radera pairing-sessionen från iOS Keychain."
+		return
+	var host := str(_payload.get("host", ""))
+	var port := int(_payload.get("port", 0))
+	var token := _session_token
+	if not host.is_empty() and port > 0 and not token.is_empty():
+		_http_unpair = HTTPRequest.new()
+		add_child(_http_unpair)
+		var request := _http_unpair
+		request.request_completed.connect(func(result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+			if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+				_set_connection("frånkopplad", "lokalt bortparad; daemonen kunde inte bekräfta POST /unpair")
+			request.queue_free()
+			if _http_unpair == request:
+				_http_unpair = null
+		)
+		var url := "http://%s:%s/unpair" % [host, port]
+		var err := request.request(url, PackedStringArray(["Authorization: Bearer %s" % token]), HTTPClient.METHOD_POST)
+		if err != OK:
+			request.queue_free()
+			_http_unpair = null
+	if _socket.get_ready_state() != WebSocketPeer.STATE_CLOSED:
+		_socket.close()
+	_session_token = ""
+	_payload.clear()
+	_last_event_id = ""
+	_seen_ids.clear()
+	_reconnect_at = -1.0
+	_set_connection("frånkopplad", "bortparad")
+	_show_pairing_view(true)
 
 
 func _connect_now() -> void:
@@ -231,7 +439,7 @@ func _handle_frame(text: String) -> void:
 			_last_event_id = id
 			while _seen_ids.size() > 512:
 				_seen_ids.erase(_seen_ids.keys()[0])
-			_save_pairing()
+			_persist_event_cursor()
 			event_received.emit(event, msg.get("replay", false) == true)
 		"pong":
 			_ping_outstanding = false
@@ -289,6 +497,8 @@ func _set_connection(state: String, reason: String) -> void:
 	_reason = reason
 	if is_instance_valid(_status):
 		_status.text = "%s — %s" % [state.capitalize(), reason]
+	if is_instance_valid(_status_row_label):
+		_status_row_label.text = "%s — %s" % [state.capitalize(), reason]
 	connection_changed.emit(state, reason)
 
 

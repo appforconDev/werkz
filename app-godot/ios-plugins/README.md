@@ -1,6 +1,6 @@
 # WerkzHaptics iOS plugin
 
-This is a local, first-party Godot iOS plugin for UIKit haptics. It has no dependency on Little Town or another repository. The native singleton is `WerkzHaptics`; `scripts/haptics.gd` exposes it as the `Haptics` autoload and becomes a loud, silent no-op when the native singleton is unavailable (editor/headless included).
+This is a local, first-party Godot iOS plugin for UIKit haptics, QR camera scanning, and Keychain pairing storage. It has no dependency on another repository. The native singleton is `WerkzHaptics`; `scripts/haptics.gd` exposes haptics as the `Haptics` autoload and becomes a loud, silent no-op when the native singleton is unavailable (editor/headless included).
 
 ## Runtime API
 
@@ -10,9 +10,15 @@ Haptics.prepare_impact("heavy")
 Haptics.selection()
 Haptics.impact("heavy")
 Haptics.notify("success")
+
+var native = Engine.get_singleton("WerkzHaptics")
+native.scan_qr() # signals qr_scanned(raw_value), scan_cancelled(), camera_denied()
+native.keychain_save(host, port, session_token, last_event_id)
+var pairing = native.keychain_load()
+native.keychain_delete()
 ```
 
-Impacts accept `light`, `medium`, or `heavy`; notifications accept `success`, `warning`, or `error`. Haptic generators are initialized once and prepared at the beginning of each card drag. S2 calls `selection()` on every drag update beyond the existing Flutter threshold and `impact("heavy")` when the swipe commits. Godot's `Input.vibrate_handheld` is not used.
+Impacts accept `light`, `medium`, or `heavy`; notifications accept `success`, `warning`, or `error`. Haptic generators are initialized once and prepared at the beginning of each card drag. S2 calls `selection()` on every drag update beyond the existing Flutter threshold and `impact("heavy")` when the swipe commits. A decoded QR emits its original string once and calls `notify("success")`. Keychain uses `kSecClassGenericPassword` and `kSecAttrAccessibleAfterFirstUnlock`. Godot's `Input.vibrate_handheld` is not used.
 
 ## Build and install
 
@@ -25,7 +31,7 @@ From the repository root:
 ./app-godot/tool/device-install.sh
 ```
 
-The build script checks out `4.7.2-stable` under the ignored `ios-plugins/.build/` directory, runs `scons platform=ios target=editor` to generate matching Godot headers, then compiles device and simulator static archives for both `release_debug` (Godot debug export) and `release`. It assembles the two XCFrameworks and stages them with `WerkzHaptics.gdip` in `res://ios/plugins/WerkzHaptics/`. `device-install.sh` calls this build before export so a missing or failed native build stops the install.
+The build script checks out `4.7.2-stable` under the ignored `ios-plugins/.build/` directory, runs `scons platform=ios target=editor` to generate matching Godot headers, then compiles device and simulator static archives for both `release_debug` (Godot debug export) and `release`. It assembles the two XCFrameworks and stages them with `WerkzHaptics.gdip` in `res://ios/plugins/WerkzHaptics/`. The manifest links UIKit, AVFoundation, and Security. `device-install.sh` calls this build before export so a missing or failed native build stops the install.
 
 To reproduce from a clean checkout, remove `app-godot/ios-plugins/.build/` and `app-godot/ios-plugins/bin/`, then run the commands above. The staged XCFrameworks are committed because Godot needs them during export; generated source, intermediates, and archives stay ignored.
 

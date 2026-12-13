@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Export, sign, install and launch the Godot S1 spike on an iPhone 12.
+# Export, sign, install and launch the Godot S4 spike on an iPhone 12.
 # Usage: ./tool/device-install.sh [-d <device-udid>]
 # Godot must be 4.7.2 with matching iOS export templates already installed.
 set -euo pipefail
@@ -36,7 +36,7 @@ fi
 BUILD_NO=$(git -C "$REPO" rev-list --count HEAD)
 STAMP="B${BUILD_NO} · ${SHA}"
 printf '{"stamp":"%s","sha":"%s","build":%s}\n' "$STAMP" "$SHA" "$BUILD_NO" > "$ROOT/build_stamp.json"
-echo "Werkz Godot S1 — $STAMP"
+echo "Werkz Godot S4 — $STAMP"
 
 "$ROOT/ios-plugins/build.sh"
 
@@ -44,6 +44,13 @@ mkdir -p "$ROOT/build"
 touch "$ROOT/build/.gdignore"
 mkdir -p "$OUT" "$DERIVED"
 "$GODOT_BIN" --headless --path "$ROOT" --export-debug "iOS" "$OUT/WerkzCameraSpike.ipa"
+
+# Godot's iOS template emits blank microphone and photo-library usage keys even
+# when those features are unused. Remove them from the generated app plist.
+EXPORTED_PLIST="$OUT/WerkzCameraSpike/WerkzCameraSpike-Info.plist"
+for key in NSMicrophoneUsageDescription NSPhotoLibraryUsageDescription; do
+	/usr/libexec/PlistBuddy -c "Delete :$key" "$EXPORTED_PLIST" >/dev/null 2>&1 || true
+done
 
 xcodebuild \
 	-project "$OUT/WerkzCameraSpike.xcodeproj" \

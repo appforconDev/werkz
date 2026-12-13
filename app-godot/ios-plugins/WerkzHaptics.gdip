@@ -7,4 +7,4 @@ deinitialization="unregister_werkz_haptics_types"
 [dependencies]
 linked=[]
 embedded=[]
-system=["UIKit.framework"]
+system=["UIKit.framework", "AVFoundation.framework", "Security.framework"]

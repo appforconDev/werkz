@@ -96,6 +96,7 @@ func _ready() -> void:
 	_daemon_client.name = "DaemonClient"
 	_daemon_client.event_received.connect(_on_daemon_event)
 	_daemon_client.pending_received.connect(_on_pending_snapshot)
+	_daemon_client.pairing_view_changed.connect(_on_pairing_view_changed)
 	add_child(_daemon_client)
 	await get_tree().process_frame
 	if is_instance_valid(metrics):
@@ -1165,6 +1166,11 @@ func _show_next_pending_card() -> void:
 
 func _on_decision_swiped(decision_id: String, decision: String) -> void:
 	_daemon_client.release_decision(decision_id, decision, _decision_card)
+
+
+func _on_pairing_view_changed(pairing_visible: bool) -> void:
+	if is_instance_valid(metrics):
+		metrics.visible = OS.is_debug_build() and not pairing_visible
 
 
 func _on_follow_state_changed(active: bool, robot_id: String) -> void:
