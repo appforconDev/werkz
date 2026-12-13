@@ -224,6 +224,12 @@
 }
 
 - (void)completeWithValue:(NSString *)value source:(NSString *)source {
+	if (![NSThread isMainThread]) {
+		NSString *valueCopy = [value copy];
+		NSString *sourceCopy = [source copy];
+		dispatch_async(dispatch_get_main_queue(), ^{ [self completeWithValue:valueCopy source:sourceCopy]; });
+		return;
+	}
 	if (self.finished || value.length == 0) return;
 	self.finished = YES;
 #ifdef DEBUG_ENABLED
@@ -237,6 +243,11 @@
 }
 
 - (void)failWithMessage:(NSString *)message {
+	if (![NSThread isMainThread]) {
+		NSString *messageCopy = [message copy];
+		dispatch_async(dispatch_get_main_queue(), ^{ [self failWithMessage:messageCopy]; });
+		return;
+	}
 	if (self.finished) return;
 	self.finished = YES;
 	[self.captureSession stopRunning];
