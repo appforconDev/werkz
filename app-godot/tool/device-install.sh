@@ -38,6 +38,8 @@ STAMP="B${BUILD_NO} · ${SHA}"
 printf '{"stamp":"%s","sha":"%s","build":%s}\n' "$STAMP" "$SHA" "$BUILD_NO" > "$ROOT/build_stamp.json"
 echo "Werkz Godot S1 — $STAMP"
 
+mkdir -p "$ROOT/build"
+touch "$ROOT/build/.gdignore"
 mkdir -p "$OUT" "$DERIVED"
 "$GODOT_BIN" --headless --path "$ROOT" --export-debug "iOS" "$OUT/WerkzCameraSpike.ipa"
 

@@ -9,6 +9,10 @@ const DRAG_TAP_LIMIT := 9.0
 var camera: CameraDirector
 var metrics: CanvasLayer
 var _touch_positions: Dictionary = {}
+var _input_touch_positions: Dictionary = {}
+var _input_touch_origins: Dictionary = {}
+var _input_touch_moved := false
+var _input_multi_touch := false
 var _touch_start := Vector2.ZERO
 var _touch_moved := false
 var _multi_touch := false
@@ -50,7 +54,7 @@ func _ready() -> void:
 	add_child(metrics)
 	await get_tree().process_frame
 	if is_instance_valid(metrics):
-		metrics.set_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
+		metrics.set_engine_first_frame_ms(float(Time.get_ticks_usec() - _start_usec) / 1000.0)
 
 
 func _process(delta: float) -> void:
@@ -59,6 +63,32 @@ func _process(delta: float) -> void:
 		_robot.position.x = sin(_robot_phase) * 1.65
 		_robot.rotation.y = 0.0 if cos(_robot_phase) >= 0.0 else PI
 		_robot.position.y = absf(sin(_robot_phase * 2.0)) * 0.035
+
+
+func _input(event: InputEvent) -> void:
+	if _form_active or _form_closing or camera == null or camera.is_transitioning or camera.current_preset_id != "översikt":
+		return
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_input_touch_positions[event.index] = event.position
+			_input_touch_origins[event.index] = event.position
+			if _input_touch_positions.size() == 1:
+				_input_touch_moved = false
+			elif _input_touch_positions.size() >= 2:
+				_input_multi_touch = true
+			return
+		var is_tap := _input_touch_positions.size() == 1 and not _input_touch_moved and not _input_multi_touch
+		_input_touch_positions.erase(event.index)
+		_input_touch_origins.erase(event.index)
+		if _input_touch_positions.is_empty():
+			if is_tap and _find_gui_consumer(get_tree().root, event.position) == null:
+				_pick_interactable(event.position, OS.is_debug_build())
+			_input_multi_touch = false
+	elif event is InputEventScreenDrag and _input_touch_positions.has(event.index):
+		_input_touch_positions[event.index] = event.position
+		var origin: Vector2 = _input_touch_origins[event.index]
+		if event.position.distance_to(origin) > DRAG_TAP_LIMIT:
+			_input_touch_moved = true
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -85,13 +115,18 @@ func _handle_screen_touch(event: InputEventScreenTouch) -> void:
 			var points: Array = _touch_positions.values()
 			_pinch_start_distance = (points[0] as Vector2).distance_to(points[1] as Vector2)
 			_pinch_start_camera_distance = camera.global_position.distance_to(camera.current_focus)
+		elif _touch_positions.size() == 3 and OS.is_debug_build() and is_instance_valid(metrics):
+			_multi_touch = true
+			metrics.toggle_overlay()
+		elif _touch_positions.size() > 3:
+			_multi_touch = true
 		get_viewport().set_input_as_handled()
 		return
 	var was_single_tap := _touch_positions.size() == 1 and not _touch_moved and not _multi_touch
 	_touch_positions.erase(event.index)
 	if _touch_positions.is_empty():
-		if was_single_tap:
-			_pick_interactable(event.position)
+		if not was_single_tap and not _multi_touch and camera.current_preset_id == "översikt" and OS.is_debug_build():
+			push_warning("Overview touch did not reach a raycast because the gesture recognizer cancelled it (moved=%s, multi_touch=%s). GUI consumer: none; main.gd handled it as a gesture." % [_touch_moved, _multi_touch])
 		_multi_touch = false
 		_pinch_start_distance = 0.0
 	get_viewport().set_input_as_handled()
@@ -125,7 +160,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	get_viewport().set_input_as_handled()
 
 
-func _pick_interactable(screen_position: Vector2) -> void:
+func _pick_interactable(screen_position: Vector2, warn_on_miss := false) -> void:
 	var from := camera.project_ray_origin(screen_position)
 	var to := from + camera.project_ray_normal(screen_position) * 80.0
 	var query := PhysicsRayQueryParameters3D.create(from, to, INTERACTABLE_MASK)
@@ -133,10 +168,28 @@ func _pick_interactable(screen_position: Vector2) -> void:
 	query.collide_with_bodies = false
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	if hit.is_empty():
+		if warn_on_miss and OS.is_debug_build():
+			var consumer := _find_gui_consumer(get_tree().root, screen_position)
+			var consumer_path := String(consumer.get_path()) if consumer != null else "none (raycast ran in main.gd _input before GUI dispatch)"
+			push_warning("Overview tap raycast missed at %s. GUI consumer: %s. Ray mask=%d, areas=%s." % [screen_position, consumer_path, INTERACTABLE_MASK, query.collide_with_areas])
 		return
 	var collider: Object = hit.get("collider")
 	if collider is CollisionObject3D and collider.has_meta("focus_id"):
 		_open_function(String(collider.get_meta("focus_id")))
+
+
+
+func _find_gui_consumer(node: Node, screen_position: Vector2) -> Control:
+	var children := node.get_children()
+	for i in range(children.size() - 1, -1, -1):
+		var found := _find_gui_consumer(children[i], screen_position)
+		if found != null:
+			return found
+	if node is Control:
+		var control := node as Control
+		if control.is_visible_in_tree() and control.mouse_filter != Control.MOUSE_FILTER_IGNORE and control.get_global_rect().has_point(screen_position):
+			return control
+	return null
 
 
 func _open_function(id: String) -> void:
@@ -319,7 +372,7 @@ func _create_form_ui() -> void:
 	_form_panel = PanelContainer.new()
 	_form_panel.custom_minimum_size = Vector2(310.0, 210.0)
 	_form_panel.visible = false
-	_form_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_form_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color("e4d7bd")
 	panel_style.border_color = Color("596168")
@@ -332,15 +385,18 @@ func _create_form_ui() -> void:
 	_form_panel.add_theme_stylebox_override("panel", panel_style)
 	center.add_child(_form_panel)
 	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_theme_constant_override("separation", 12)
 	_form_panel.add_child(column)
 	_form_title = Label.new()
 	_form_title.text = "FORM"
+	_form_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_form_title.add_theme_color_override("font_color", Color("252c30"))
 	_form_title.add_theme_font_size_override("font_size", 22)
 	column.add_child(_form_title)
 	var field_label := Label.new()
 	field_label.text = "NOTE / DIRECTIVE"
+	field_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	field_label.add_theme_color_override("font_color", Color("454c4e"))
 	field_label.add_theme_font_size_override("font_size", 13)
 	column.add_child(field_label)
@@ -350,6 +406,7 @@ func _create_form_ui() -> void:
 	_form_line.add_theme_color_override("font_color", Color("202629"))
 	column.add_child(_form_line)
 	var footer := HBoxContainer.new()
+	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	footer.alignment = BoxContainer.ALIGNMENT_END
 	column.add_child(footer)
 	_form_close = Button.new()
@@ -359,6 +416,7 @@ func _create_form_ui() -> void:
 	footer.add_child(_form_close)
 	var stamp := Label.new()
 	stamp.name = "BuildStamp"
+	stamp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stamp.add_theme_color_override("font_color", Color("586168"))
 	stamp.add_theme_font_size_override("font_size", 11)
 	column.add_child(stamp)

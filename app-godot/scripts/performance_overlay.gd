@@ -9,25 +9,34 @@ var _mode := "overview"
 var _mode_frames := {"overview": 0, "transition": 0}
 var _mode_time := {"overview": 0.0, "transition": 0.0}
 var _transition_max_ms := 0.0
-var _first_frame_ms := -1.0
+var _engine_first_frame_ms := -1.0
 var _refresh := 0.0
 var _label: Label
 
 
 func _ready() -> void:
+	visible = OS.is_debug_build()
 	if not OS.is_debug_build():
 		return
 	layer = 30
 	var safe = SAFE_AREA_SCRIPT.new()
+	safe.name = "DebugOverlaySafeArea"
+	safe.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(safe)
+	var frame := Control.new()
+	frame.name = "DebugOverlayFrame"
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	safe.add_child(frame)
 	var panel := PanelContainer.new()
-	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	panel.offset_left = -282
-	panel.offset_right = -8
+	panel.name = "DebugMetricsPanel"
+	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	panel.offset_left = 8
+	panel.offset_right = 278
 	panel.offset_top = 8
-	panel.offset_bottom = 116
+	panel.offset_bottom = 124
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	safe.add_child(panel)
+	frame.add_child(panel)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.10, 0.11, 0.88)
 	style.set_corner_radius_all(4)
@@ -47,8 +56,8 @@ func set_mode(mode: String) -> void:
 	_mode = mode if _mode_frames.has(mode) else "overview"
 
 
-func set_first_frame_ms(value: float) -> void:
-	_first_frame_ms = value
+func set_engine_first_frame_ms(value: float) -> void:
+	_engine_first_frame_ms = value
 
 
 func record_transition_max(value: float) -> void:
@@ -78,10 +87,15 @@ func _process(delta: float) -> void:
 	var static_mib := float(Performance.get_monitor(Performance.Monitor.MEMORY_STATIC)) / (1024.0 * 1024.0)
 	var overview_fps := _fps_for("overview")
 	var transition_fps := _fps_for("transition")
-	var first := "pending" if _first_frame_ms < 0.0 else "%.0f ms" % _first_frame_ms
-	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ntransition max %.1f ms | first %s" % [
-		average_fps, p95, static_mib, overview_fps, transition_fps, _transition_max_ms, first,
+	var engine_first_frame := "pending" if _engine_first_frame_ms < 0.0 else "%.0f ms" % _engine_first_frame_ms
+	_label.text = "FPS %.1f (5s avg)\np95 %.1f ms | static %.1f MiB\noverview %.1f | transition %.1f FPS\ntransition max %.1f ms | engine first frame %s" % [
+		average_fps, p95, static_mib, overview_fps, transition_fps, _transition_max_ms, engine_first_frame,
 	]
+
+
+func toggle_overlay() -> void:
+	if OS.is_debug_build():
+		visible = not visible
 
 
 func _fps_for(mode: String) -> float:

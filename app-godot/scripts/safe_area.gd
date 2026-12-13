@@ -13,6 +13,7 @@ var current_insets := Vector4.ZERO  # top, bottom, left, right in logical units
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--sim-safe-area="):
 			var parts := arg.trim_prefix("--sim-safe-area=").split(",")
